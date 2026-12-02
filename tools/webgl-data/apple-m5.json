@@ -1,0 +1,742 @@
+{
+  "collectedAt": "2026-12-01T09:12:05.030Z",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+  "platform": "MacIntel",
+  "gl1": {
+    "i32": [
+      {
+        "pname": 35661,
+        "hex": "0x8B4D",
+        "name": "MAX_COMBINED_TEXTURE_IMAGE_UNITS",
+        "value": 32
+      },
+      {
+        "pname": 34076,
+        "hex": "0x851C",
+        "name": "MAX_CUBE_MAP_TEXTURE_SIZE",
+        "value": 16384
+      },
+      {
+        "pname": 36349,
+        "hex": "0x8DFD",
+        "name": "MAX_FRAGMENT_UNIFORM_VECTORS",
+        "value": 1024
+      },
+      {
+        "pname": 34024,
+        "hex": "0x84E8",
+        "name": "MAX_RENDERBUFFER_SIZE",
+        "value": 16384
+      },
+      {
+        "pname": 34930,
+        "hex": "0x8872",
+        "name": "MAX_TEXTURE_IMAGE_UNITS",
+        "value": 16
+      },
+      {
+        "pname": 3379,
+        "hex": "0x0D33",
+        "name": "MAX_TEXTURE_SIZE",
+        "value": 16384
+      },
+      {
+        "pname": 36348,
+        "hex": "0x8DFC",
+        "name": "MAX_VARYING_VECTORS",
+        "value": 30
+      },
+      {
+        "pname": 34921,
+        "hex": "0x8869",
+        "name": "MAX_VERTEX_ATTRIBS",
+        "value": 16
+      },
+      {
+        "pname": 35660,
+        "hex": "0x8B4C",
+        "name": "MAX_VERTEX_TEXTURE_IMAGE_UNITS",
+        "value": 16
+      },
+      {
+        "pname": 36347,
+        "hex": "0x8DFB",
+        "name": "MAX_VERTEX_UNIFORM_VECTORS",
+        "value": 1024
+      },
+      {
+        "pname": 3408,
+        "hex": "0x0D50",
+        "name": "SUBPIXEL_BITS",
+        "value": 4
+      },
+      {
+        "pname": 34852,
+        "hex": "0x8824",
+        "name": "MAX_DRAW_BUFFERS_WEBGL",
+        "value": 8
+      }
+    ],
+    "u32": [
+      {
+        "pname": 36004,
+        "hex": "0x8CA4",
+        "name": "STENCIL_BACK_VALUE_MASK",
+        "value": 4294967295
+      },
+      {
+        "pname": 36005,
+        "hex": "0x8CA5",
+        "name": "STENCIL_BACK_WRITEMASK",
+        "value": 4294967295
+      },
+      {
+        "pname": 2963,
+        "hex": "0x0B93",
+        "name": "STENCIL_VALUE_MASK",
+        "value": 4294967295
+      },
+      {
+        "pname": 2968,
+        "hex": "0x0B98",
+        "name": "STENCIL_WRITEMASK",
+        "value": 4294967295
+      }
+    ],
+    "i64": [],
+    "f32": [
+      {
+        "pname": 34047,
+        "hex": "0x84FF",
+        "name": "MAX_TEXTURE_MAX_ANISOTROPY_EXT",
+        "value": 16
+      }
+    ],
+    "farray": [
+      {
+        "pname": 33902,
+        "hex": "0x846E",
+        "name": "ALIASED_LINE_WIDTH_RANGE",
+        "value": [
+          1,
+          1
+        ]
+      },
+      {
+        "pname": 33901,
+        "hex": "0x846D",
+        "name": "ALIASED_POINT_SIZE_RANGE",
+        "value": [
+          1,
+          511
+        ]
+      }
+    ],
+    "iarray": [
+      {
+        "pname": 3386,
+        "hex": "0x0D3A",
+        "name": "MAX_VIEWPORT_DIMS",
+        "value": [
+          16384,
+          16384
+        ]
+      }
+    ],
+    "str": [
+      {
+        "pname": 7937,
+        "hex": "0x1F01",
+        "name": "RENDERER",
+        "value": "WebKit WebGL"
+      },
+      {
+        "pname": 35724,
+        "hex": "0x8B8C",
+        "name": "SHADING_LANGUAGE_VERSION",
+        "value": "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"
+      },
+      {
+        "pname": 7936,
+        "hex": "0x1F00",
+        "name": "VENDOR",
+        "value": "WebKit"
+      },
+      {
+        "pname": 7938,
+        "hex": "0x1F02",
+        "name": "VERSION",
+        "value": "WebGL 1.0 (OpenGL ES 2.0 Chromium)"
+      },
+      {
+        "pname": 37445,
+        "hex": "0x9245",
+        "name": "UNMASKED_VENDOR_WEBGL",
+        "value": "Google Inc. (Apple)"
+      },
+      {
+        "pname": 37446,
+        "hex": "0x9246",
+        "name": "UNMASKED_RENDERER_WEBGL",
+        "value": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5, Unspecified Version)"
+      }
+    ],
+    "prec": [
+      {
+        "shader_type": 35633,
+        "precision_type": 36336,
+        "name": "VERTEX_SHADER.LOW_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35633,
+        "precision_type": 36337,
+        "name": "VERTEX_SHADER.MEDIUM_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35633,
+        "precision_type": 36338,
+        "name": "VERTEX_SHADER.HIGH_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35633,
+        "precision_type": 36341,
+        "name": "VERTEX_SHADER.HIGH_INT",
+        "range_min": 31,
+        "range_max": 30,
+        "precision": 0
+      },
+      {
+        "shader_type": 35632,
+        "precision_type": 36336,
+        "name": "FRAGMENT_SHADER.LOW_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35632,
+        "precision_type": 36337,
+        "name": "FRAGMENT_SHADER.MEDIUM_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35632,
+        "precision_type": 36338,
+        "name": "FRAGMENT_SHADER.HIGH_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35632,
+        "precision_type": 36341,
+        "name": "FRAGMENT_SHADER.HIGH_INT",
+        "range_min": 31,
+        "range_max": 30,
+        "precision": 0
+      }
+    ],
+    "antialias": true,
+    "extensions": [
+      "ANGLE_instanced_arrays",
+      "EXT_blend_minmax",
+      "EXT_clip_control",
+      "EXT_color_buffer_half_float",
+      "EXT_depth_clamp",
+      "EXT_disjoint_timer_query",
+      "EXT_float_blend",
+      "EXT_frag_depth",
+      "EXT_polygon_offset_clamp",
+      "EXT_shader_texture_lod",
+      "EXT_texture_compression_bptc",
+      "EXT_texture_compression_rgtc",
+      "EXT_texture_filter_anisotropic",
+      "EXT_texture_mirror_clamp_to_edge",
+      "EXT_sRGB",
+      "KHR_parallel_shader_compile",
+      "OES_element_index_uint",
+      "OES_fbo_render_mipmap",
+      "OES_standard_derivatives",
+      "OES_texture_float",
+      "OES_texture_float_linear",
+      "OES_texture_half_float",
+      "OES_texture_half_float_linear",
+      "OES_vertex_array_object",
+      "WEBGL_blend_func_extended",
+      "WEBGL_color_buffer_float",
+      "WEBGL_compressed_texture_astc",
+      "WEBGL_compressed_texture_etc",
+      "WEBGL_compressed_texture_etc1",
+      "WEBGL_compressed_texture_pvrtc",
+      "WEBGL_compressed_texture_s3tc",
+      "WEBGL_compressed_texture_s3tc_srgb",
+      "WEBGL_debug_renderer_info",
+      "WEBGL_debug_shaders",
+      "WEBGL_depth_texture",
+      "WEBGL_draw_buffers",
+      "WEBGL_lose_context",
+      "WEBGL_multi_draw",
+      "WEBGL_polygon_mode"
+    ]
+  },
+  "gl2": {
+    "i32": [
+      {
+        "pname": 32883,
+        "hex": "0x8073",
+        "name": "MAX_3D_TEXTURE_SIZE",
+        "value": 2048
+      },
+      {
+        "pname": 35071,
+        "hex": "0x88FF",
+        "name": "MAX_ARRAY_TEXTURE_LAYERS",
+        "value": 2048
+      },
+      {
+        "pname": 36063,
+        "hex": "0x8CDF",
+        "name": "MAX_COLOR_ATTACHMENTS",
+        "value": 8
+      },
+      {
+        "pname": 35661,
+        "hex": "0x8B4D",
+        "name": "MAX_COMBINED_TEXTURE_IMAGE_UNITS",
+        "value": 32
+      },
+      {
+        "pname": 35374,
+        "hex": "0x8A2E",
+        "name": "MAX_COMBINED_UNIFORM_BLOCKS",
+        "value": 32
+      },
+      {
+        "pname": 34076,
+        "hex": "0x851C",
+        "name": "MAX_CUBE_MAP_TEXTURE_SIZE",
+        "value": 16384
+      },
+      {
+        "pname": 34852,
+        "hex": "0x8824",
+        "name": "MAX_DRAW_BUFFERS",
+        "value": 8
+      },
+      {
+        "pname": 33001,
+        "hex": "0x80E9",
+        "name": "MAX_ELEMENTS_INDICES",
+        "value": 2147483647
+      },
+      {
+        "pname": 33000,
+        "hex": "0x80E8",
+        "name": "MAX_ELEMENTS_VERTICES",
+        "value": 2147483647
+      },
+      {
+        "pname": 37157,
+        "hex": "0x9125",
+        "name": "MAX_FRAGMENT_INPUT_COMPONENTS",
+        "value": 120
+      },
+      {
+        "pname": 35373,
+        "hex": "0x8A2D",
+        "name": "MAX_FRAGMENT_UNIFORM_BLOCKS",
+        "value": 16
+      },
+      {
+        "pname": 35657,
+        "hex": "0x8B49",
+        "name": "MAX_FRAGMENT_UNIFORM_COMPONENTS",
+        "value": 4096
+      },
+      {
+        "pname": 36349,
+        "hex": "0x8DFD",
+        "name": "MAX_FRAGMENT_UNIFORM_VECTORS",
+        "value": 1024
+      },
+      {
+        "pname": 35077,
+        "hex": "0x8905",
+        "name": "MAX_PROGRAM_TEXEL_OFFSET",
+        "value": 7
+      },
+      {
+        "pname": 34024,
+        "hex": "0x84E8",
+        "name": "MAX_RENDERBUFFER_SIZE",
+        "value": 16384
+      },
+      {
+        "pname": 36183,
+        "hex": "0x8D57",
+        "name": "MAX_SAMPLES",
+        "value": 8
+      },
+      {
+        "pname": 34930,
+        "hex": "0x8872",
+        "name": "MAX_TEXTURE_IMAGE_UNITS",
+        "value": 16
+      },
+      {
+        "pname": 3379,
+        "hex": "0x0D33",
+        "name": "MAX_TEXTURE_SIZE",
+        "value": 16384
+      },
+      {
+        "pname": 35978,
+        "hex": "0x8C8A",
+        "name": "MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS",
+        "value": 128
+      },
+      {
+        "pname": 35979,
+        "hex": "0x8C8B",
+        "name": "MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS",
+        "value": 4
+      },
+      {
+        "pname": 35968,
+        "hex": "0x8C80",
+        "name": "MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS",
+        "value": 4
+      },
+      {
+        "pname": 35375,
+        "hex": "0x8A2F",
+        "name": "MAX_UNIFORM_BUFFER_BINDINGS",
+        "value": 32
+      },
+      {
+        "pname": 35659,
+        "hex": "0x8B4B",
+        "name": "MAX_VARYING_COMPONENTS",
+        "value": 120
+      },
+      {
+        "pname": 36348,
+        "hex": "0x8DFC",
+        "name": "MAX_VARYING_VECTORS",
+        "value": 30
+      },
+      {
+        "pname": 34921,
+        "hex": "0x8869",
+        "name": "MAX_VERTEX_ATTRIBS",
+        "value": 16
+      },
+      {
+        "pname": 37154,
+        "hex": "0x9122",
+        "name": "MAX_VERTEX_OUTPUT_COMPONENTS",
+        "value": 120
+      },
+      {
+        "pname": 35660,
+        "hex": "0x8B4C",
+        "name": "MAX_VERTEX_TEXTURE_IMAGE_UNITS",
+        "value": 16
+      },
+      {
+        "pname": 35371,
+        "hex": "0x8A2B",
+        "name": "MAX_VERTEX_UNIFORM_BLOCKS",
+        "value": 16
+      },
+      {
+        "pname": 35658,
+        "hex": "0x8B4A",
+        "name": "MAX_VERTEX_UNIFORM_COMPONENTS",
+        "value": 4096
+      },
+      {
+        "pname": 36347,
+        "hex": "0x8DFB",
+        "name": "MAX_VERTEX_UNIFORM_VECTORS",
+        "value": 1024
+      },
+      {
+        "pname": 3408,
+        "hex": "0x0D50",
+        "name": "SUBPIXEL_BITS",
+        "value": 4
+      }
+    ],
+    "u32": [
+      {
+        "pname": 35723,
+        "hex": "0x8B8B",
+        "name": "FRAGMENT_SHADER_DERIVATIVE_HINT",
+        "value": 4352
+      },
+      {
+        "pname": 36004,
+        "hex": "0x8CA4",
+        "name": "STENCIL_BACK_VALUE_MASK",
+        "value": 4294967295
+      },
+      {
+        "pname": 36005,
+        "hex": "0x8CA5",
+        "name": "STENCIL_BACK_WRITEMASK",
+        "value": 4294967295
+      },
+      {
+        "pname": 2963,
+        "hex": "0x0B93",
+        "name": "STENCIL_VALUE_MASK",
+        "value": 4294967295
+      },
+      {
+        "pname": 2968,
+        "hex": "0x0B98",
+        "name": "STENCIL_WRITEMASK",
+        "value": 4294967295
+      }
+    ],
+    "i64": [
+      {
+        "pname": 37447,
+        "hex": "0x9247",
+        "name": "MAX_CLIENT_WAIT_TIMEOUT_WEBGL",
+        "value": 0
+      },
+      {
+        "pname": 35379,
+        "hex": "0x8A33",
+        "name": "MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS",
+        "value": 69632
+      },
+      {
+        "pname": 35377,
+        "hex": "0x8A31",
+        "name": "MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS",
+        "value": 69632
+      },
+      {
+        "pname": 36203,
+        "hex": "0x8D6B",
+        "name": "MAX_ELEMENT_INDEX",
+        "value": 4294967294
+      },
+      {
+        "pname": 37137,
+        "hex": "0x9111",
+        "name": "MAX_SERVER_WAIT_TIMEOUT",
+        "value": 0
+      },
+      {
+        "pname": 35376,
+        "hex": "0x8A30",
+        "name": "MAX_UNIFORM_BLOCK_SIZE",
+        "value": 16384
+      }
+    ],
+    "f32": [
+      {
+        "pname": 34045,
+        "hex": "0x84FD",
+        "name": "MAX_TEXTURE_LOD_BIAS",
+        "value": 15
+      },
+      {
+        "pname": 34047,
+        "hex": "0x84FF",
+        "name": "MAX_TEXTURE_MAX_ANISOTROPY_EXT",
+        "value": 16
+      }
+    ],
+    "farray": [
+      {
+        "pname": 33902,
+        "hex": "0x846E",
+        "name": "ALIASED_LINE_WIDTH_RANGE",
+        "value": [
+          1,
+          1
+        ]
+      },
+      {
+        "pname": 33901,
+        "hex": "0x846D",
+        "name": "ALIASED_POINT_SIZE_RANGE",
+        "value": [
+          1,
+          511
+        ]
+      }
+    ],
+    "iarray": [
+      {
+        "pname": 3386,
+        "hex": "0x0D3A",
+        "name": "MAX_VIEWPORT_DIMS",
+        "value": [
+          16384,
+          16384
+        ]
+      }
+    ],
+    "str": [
+      {
+        "pname": 7937,
+        "hex": "0x1F01",
+        "name": "RENDERER",
+        "value": "WebKit WebGL"
+      },
+      {
+        "pname": 35724,
+        "hex": "0x8B8C",
+        "name": "SHADING_LANGUAGE_VERSION",
+        "value": "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"
+      },
+      {
+        "pname": 7936,
+        "hex": "0x1F00",
+        "name": "VENDOR",
+        "value": "WebKit"
+      },
+      {
+        "pname": 7938,
+        "hex": "0x1F02",
+        "name": "VERSION",
+        "value": "WebGL 2.0 (OpenGL ES 3.0 Chromium)"
+      },
+      {
+        "pname": 37445,
+        "hex": "0x9245",
+        "name": "UNMASKED_VENDOR_WEBGL",
+        "value": "Google Inc. (Apple)"
+      },
+      {
+        "pname": 37446,
+        "hex": "0x9246",
+        "name": "UNMASKED_RENDERER_WEBGL",
+        "value": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5, Unspecified Version)"
+      }
+    ],
+    "prec": [
+      {
+        "shader_type": 35633,
+        "precision_type": 36336,
+        "name": "VERTEX_SHADER.LOW_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35633,
+        "precision_type": 36337,
+        "name": "VERTEX_SHADER.MEDIUM_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35633,
+        "precision_type": 36338,
+        "name": "VERTEX_SHADER.HIGH_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35633,
+        "precision_type": 36341,
+        "name": "VERTEX_SHADER.HIGH_INT",
+        "range_min": 31,
+        "range_max": 30,
+        "precision": 0
+      },
+      {
+        "shader_type": 35632,
+        "precision_type": 36336,
+        "name": "FRAGMENT_SHADER.LOW_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35632,
+        "precision_type": 36337,
+        "name": "FRAGMENT_SHADER.MEDIUM_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35632,
+        "precision_type": 36338,
+        "name": "FRAGMENT_SHADER.HIGH_FLOAT",
+        "range_min": 127,
+        "range_max": 127,
+        "precision": 23
+      },
+      {
+        "shader_type": 35632,
+        "precision_type": 36341,
+        "name": "FRAGMENT_SHADER.HIGH_INT",
+        "range_min": 31,
+        "range_max": 30,
+        "precision": 0
+      }
+    ],
+    "antialias": true,
+    "extensions": [
+      "EXT_clip_control",
+      "EXT_color_buffer_float",
+      "EXT_color_buffer_half_float",
+      "EXT_conservative_depth",
+      "EXT_depth_clamp",
+      "EXT_disjoint_timer_query_webgl2",
+      "EXT_float_blend",
+      "EXT_polygon_offset_clamp",
+      "EXT_render_snorm",
+      "EXT_texture_compression_bptc",
+      "EXT_texture_compression_rgtc",
+      "EXT_texture_filter_anisotropic",
+      "EXT_texture_mirror_clamp_to_edge",
+      "EXT_texture_norm16",
+      "KHR_parallel_shader_compile",
+      "NV_shader_noperspective_interpolation",
+      "OES_draw_buffers_indexed",
+      "OES_sample_variables",
+      "OES_shader_multisample_interpolation",
+      "OES_texture_float_linear",
+      "WEBGL_blend_func_extended",
+      "WEBGL_clip_cull_distance",
+      "WEBGL_compressed_texture_astc",
+      "WEBGL_compressed_texture_etc",
+      "WEBGL_compressed_texture_etc1",
+      "WEBGL_compressed_texture_pvrtc",
+      "WEBGL_compressed_texture_s3tc",
+      "WEBGL_compressed_texture_s3tc_srgb",
+      "WEBGL_debug_renderer_info",
+      "WEBGL_debug_shaders",
+      "WEBGL_lose_context",
+      "WEBGL_multi_draw",
+      "WEBGL_polygon_mode",
+      "WEBGL_provoking_vertex",
+      "WEBGL_render_shared_exponent",
+      "WEBGL_shader_pixel_local_storage",
+      "WEBGL_stencil_texturing"
+    ]
+  }
+}

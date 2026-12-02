@@ -3,3 +3,4 @@
 .gcs_entries
 
 build/
+tests/probe/out/
