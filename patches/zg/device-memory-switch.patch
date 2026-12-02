@@ -1,0 +1,111 @@
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -27,6 +27,7 @@
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintPlatformVersion[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLocation[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintTimezone[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceMemory[];
+ }
+ 
+ #endif  // THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -51,4 +51,7 @@
+ // Specify the timezone
+ const char kFingerprintTimezone[] = "timezone";
+ 
++// Explicit navigator.deviceMemory value (GB). Overrides the seed-derived value.
++const char kFingerprintDeviceMemory[] = "fingerprint-device-memory";
++
+ }  // namespace switches
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3787,6 +3787,7 @@
+       switches::kFingerprintPlatformVersion,
+       switches::kFingerprintLocation,
+       switches::kFingerprintTimezone,
++      switches::kFingerprintDeviceMemory,
+       switches::kForceDeviceScaleFactor,
+       switches::kForceDisplayColorProfile,
+       switches::kForceHighContrast,
+--- a/third_party/blink/common/device_memory/approximated_device_memory.cc
++++ b/third_party/blink/common/device_memory/approximated_device_memory.cc
+@@ -5,8 +5,11 @@
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+ 
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/system/sys_info.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "third_party/blink/public/common/features.h"
+ 
+ namespace blink {
+@@ -26,6 +29,35 @@
+ 
+ // static
+ float ApproximatedDeviceMemory::GetApproximatedDeviceMemory() {
++  // zg (WP4): single source of truth for navigator.deviceMemory (main &
++  // worker) and Sec-CH-Device-Memory / Device-Memory headers (navigation &
++  // subresource). Priority: explicit switch > seed > native.
++  if (base::CommandLine::InitializedForCurrentProcess()) {
++    const base::CommandLine* command_line =
++        base::CommandLine::ForCurrentProcess();
++    if (command_line->HasSwitch(switches::kFingerprintDeviceMemory)) {
++      double value = 0;
++      if (base::StringToDouble(command_line->GetSwitchValueASCII(
++                                   switches::kFingerprintDeviceMemory),
++                               &value)) {
++        static constexpr float kAllowedValues[] = {2, 4, 8, 16, 32};
++        for (float allowed : kAllowedValues) {
++          if (value == allowed) {
++            return allowed;
++          }
++        }
++      }
++    }
++    if (command_line->HasSwitch(switches::kFingerprint)) {
++      uint64_t seed = 0;
++      if (base::StringToUint64(
++              command_line->GetSwitchValueASCII(switches::kFingerprint),
++              &seed)) {
++        static constexpr float kDeviceMemoryValues[] = {8, 16, 32};
++        return kDeviceMemoryValues[static_cast<uint32_t>(seed) % 3];
++      }
++    }
++  }
+   return approximated_device_memory_gb_;
+ }
+ 
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -4,8 +4,6 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
+ 
+-#include "base/command_line.h"
+-#include "components/ungoogled/ungoogled_switches.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -14,17 +12,8 @@
+ namespace blink {
+ 
+ float NavigatorDeviceMemory::deviceMemory() const {
+-  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+-
+-  // navigator.deviceMemory caps high-memory devices at 32GB.
+-  if (command_line->HasSwitch(switches::kFingerprint)) {
+-    std::string fingerprint_str =
+-        command_line->GetSwitchValueASCII(switches::kFingerprint);
+-    uint32_t fingerprint = static_cast<uint32_t>(std::stoull(fingerprint_str));
+-    static const float kDeviceMemoryValues[] = {8, 16, 32};
+-    return kDeviceMemoryValues[fingerprint % 3];
+-  }
+-
++  // zg (WP4): delegated to ApproximatedDeviceMemory::GetApproximatedDeviceMemory()
++  // so JS (main/worker) and Client Hints headers share one implementation.
+   return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ }
+ 
