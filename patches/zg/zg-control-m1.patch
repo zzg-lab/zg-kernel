@@ -1066,7 +1066,7 @@ diff --git a/chrome/browser/zg_control/zg_control_dispatcher.cc b/chrome/browser
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/zg_control/zg_control_dispatcher.cc
-@@ -0,0 +1,1712 @@
+@@ -0,0 +1,1709 @@
 +// Copyright 2026 zg-kernel Authors.
 +// Dispatcher for Browser Process private control channel (M1).
 +
@@ -1098,7 +1098,8 @@ new file mode 100644
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/profiles/profile_manager.h"
 +#include "chrome/browser/ui/browser.h"
-+#include "chrome/browser/ui/browser_list.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 +#include "chrome/browser/ui/browser_navigator.h"
 +#include "chrome/browser/ui/browser_navigator_params.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -1106,6 +1107,7 @@ new file mode 100644
 +#include "components/input/native_web_keyboard_event.h"
 +#include "components/sessions/content/session_tab_helper.h"
 +#include "components/version_info/version_info.h"
++#include "components/viz/common/frame_sinks/copy_output_result.h"
 +#include "content/public/browser/browser_context.h"
 +#include "content/public/browser/browser_thread.h"
 +#include "content/public/browser/navigation_controller.h"
@@ -1157,7 +1159,7 @@ new file mode 100644
 +  if (!wc) {
 +    return -1;
 +  }
-+  return SessionTabHelper::IdForTab(wc).id();
++  return sessions::SessionTabHelper::IdForTab(wc).id();
 +}
 +
 +std::string MakeFrameId(content::RenderFrameHost* rfh) {
@@ -1189,34 +1191,29 @@ new file mode 100644
 +
 +TabLookup FindTabById(int32_t tab_id) {
 +  TabLookup out;
-+  BrowserList* list = BrowserList::GetInstance();
-+  if (!list) {
-+    return out;
-+  }
-+  for (auto it = list->deprecated_begin(); it != list->deprecated_end(); ++it) {
-+    Browser* b = *it;
-+    TabStripModel* tsm = b->tab_strip_model();
-+    for (int i = 0; i < tsm->count(); ++i) {
-+      content::WebContents* wc = tsm->GetWebContentsAt(i);
-+      if (GetTabId(wc) == tab_id) {
-+        out.browser = b;
-+        out.index = i;
-+        out.contents = wc;
-+        return out;
-+      }
-+    }
-+  }
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&](BrowserWindowInterface* bwi) {
++        TabStripModel* tsm = bwi->GetTabStripModel();
++        if (!tsm) {
++          return true;
++        }
++        for (int i = 0; i < tsm->count(); ++i) {
++          content::WebContents* wc = tsm->GetWebContentsAt(i);
++          if (GetTabId(wc) == tab_id) {
++            out.browser = bwi->GetBrowserForMigrationOnly();
++            out.index = i;
++            out.contents = wc;
++            return false;
++          }
++        }
++        return true;
++      });
 +  return out;
 +}
 +
 +Browser* FindAnyBrowser() {
-+  BrowserList* list = BrowserList::GetInstance();
-+  if (!list) {
-+    return nullptr;
-+  }
-+  auto it = list->deprecated_begin_browsers_ordered_by_activation();
-+  if (it != list->deprecated_end_browsers_ordered_by_activation()) {
-+    return *it;
++  if (auto* bwi = GetLastActiveBrowserWindowInterfaceWithAnyProfile()) {
++    return bwi->GetBrowserForMigrationOnly();
 +  }
 +  return nullptr;
 +}
@@ -1748,25 +1745,25 @@ new file mode 100644
 +
 +void ZgControlDispatcher::HandleTabList(ReplyCallback reply) {
 +  base::ListValue tabs;
-+  BrowserList* list = BrowserList::GetInstance();
-+  if (list) {
-+    for (auto it = list->deprecated_begin(); it != list->deprecated_end();
-+         ++it) {
-+      Browser* b = *it;
-+      TabStripModel* tsm = b->tab_strip_model();
-+      int active_idx = tsm->active_index();
-+      for (int i = 0; i < tsm->count(); ++i) {
-+        content::WebContents* wc = tsm->GetWebContentsAt(i);
-+        base::DictValue item;
-+        item.Set("tabId", GetTabId(wc));
-+        item.Set("url", wc->GetLastCommittedURL().spec());
-+        item.Set("title", base::UTF16ToUTF8(wc->GetTitle()));
-+        item.Set("active", i == active_idx);
-+        item.Set("loading", wc->IsLoading());
-+        tabs.Append(std::move(item));
-+      }
-+    }
-+  }
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&](BrowserWindowInterface* bwi) {
++        TabStripModel* tsm = bwi->GetTabStripModel();
++        if (!tsm) {
++          return true;
++        }
++        int active_idx = tsm->active_index();
++        for (int i = 0; i < tsm->count(); ++i) {
++          content::WebContents* wc = tsm->GetWebContentsAt(i);
++          base::DictValue item;
++          item.Set("tabId", GetTabId(wc));
++          item.Set("url", wc->GetLastCommittedURL().spec());
++          item.Set("title", base::UTF16ToUTF8(wc->GetTitle()));
++          item.Set("active", i == active_idx);
++          item.Set("loading", wc->IsLoading());
++          tabs.Append(std::move(item));
++        }
++        return true;
++      });
 +  base::DictValue res;
 +  res.Set("tabs", std::move(tabs));
 +  std::move(reply).Run(std::move(res), 0, "");
