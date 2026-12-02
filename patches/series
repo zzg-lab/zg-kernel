@@ -13,3 +13,7 @@ ungoogled-chromium/macos/set-rustc-nightly-capability.patch
 ungoogled-chromium/macos/disable-unsupported-llvm-flags.patch
 ungoogled-chromium/macos/revert-v8-sanitizer-changes.patch
 zg/fix-measuretext-noise.patch
+zg/device-memory-switch.patch
+zg/uach-macos-version-fix.patch
+zg/screen-spoof.patch
+zg/gpu-select-and-m5.patch
