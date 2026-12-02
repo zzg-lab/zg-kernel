@@ -229,6 +229,7 @@ async function main() {
         [
           `--user-data-dir=${profileDir}`,
           `--zg-control-socket=${socketPath}`,
+          '--use-mock-keychain',
           '--no-first-run',
           '--no-default-browser-check',
           'about:blank',

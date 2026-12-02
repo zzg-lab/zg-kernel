@@ -153,6 +153,21 @@ if t in s:
 PYF
 fi
 
+
+# Xcode 27.2 sandbox.h 移除了已废弃的 kSBXProfilePureComputation 声明
+_seatbelt_cc="$_src_dir/sandbox/mac/seatbelt.cc"
+if [[ -f "$_seatbelt_cc" ]] && grep -q "kSBXProfilePureComputation" "$_seatbelt_cc"; then
+  python3 - "$_seatbelt_cc" <<'PYS'
+import sys
+fp = sys.argv[1]
+s = open(fp).read()
+s2 = s.replace("= kSBXProfilePureComputation;", '= "pure-computation";')
+if s2 != s:
+    open(fp, "w").write(s2)
+    print("Patched Xcode 27+ sandbox/mac/seatbelt.cc:", fp)
+PYS
+fi
+
 cd "$_src_dir"
 if [[ ! -f "out/Default/build.ninja" ]]; then
   mkdir -p out/Default
@@ -195,7 +210,55 @@ _ungoogled_revision="$(cat "$_main_repo/revision.txt")"
 _package_revision="$(cat "$_root_dir/revision.txt")"
 _dmg_path="$_root_dir/build/zg-kernel_${_chromium_version}-${_ungoogled_revision}.${_package_revision}_arm64-macos.dmg"
 
+# macOS 27 dyld 要求 Mach-O LC_SYMTAB.stroff 必须 8 字节对齐，对齐后再逐级重签所有 dylib 与主包
+python3 - out/Default/Chromium.app <<'PYM'
+import os, struct, subprocess, sys
+app = sys.argv[1]
+MH_MAGIC_64, LC_SEGMENT_64, LC_SYMTAB = 0xfeedfacf, 0x19, 0x2
+for dp, _, fns in os.walk(app):
+    for fn in fns:
+        p = os.path.join(dp, fn)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        with open(p, "rb") as f:
+            m = f.read(4)
+        if len(m) < 4 or struct.unpack("<I", m)[0] != MH_MAGIC_64:
+            continue
+        subprocess.run(["codesign", "--remove-signature", p], check=False, stderr=subprocess.DEVNULL)
+        data = bytearray(open(p, "rb").read())
+        _, _, _, _, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
+        off, symtab_pos, linkedit_pos = 32, None, None
+        for _ in range(ncmds):
+            cmd, cmdsize = struct.unpack_from("<II", data, off)
+            if cmd == LC_SYMTAB:
+                symtab_pos = off
+            elif cmd == LC_SEGMENT_64 and data[off+8:off+24].split(b"\x00", 1)[0] == b"__LINKEDIT":
+                linkedit_pos = off
+            off += cmdsize
+        if symtab_pos is None or linkedit_pos is None:
+            continue
+        _, _, _, _, stroff, strsize = struct.unpack_from("<IIIIII", data, symtab_pos)
+        if stroff % 8 == 0:
+            continue
+        pad = 8 - (stroff % 8)
+        strbytes = bytes(data[stroff:stroff+strsize])
+        new_stroff = stroff + pad
+        if new_stroff + strsize > len(data):
+            data.extend(b"\x00" * (new_stroff + strsize - len(data)))
+        data[stroff:new_stroff] = b"\x00" * pad
+        data[new_stroff:new_stroff+strsize] = strbytes
+        struct.pack_into("<I", data, symtab_pos + 16, new_stroff)
+        _, le_vmsize, le_fileoff, le_filesize = struct.unpack_from("<QQQQ", data, linkedit_pos + 24)
+        needed = (new_stroff + strsize) - le_fileoff
+        if needed > le_filesize:
+            struct.pack_into("<Q", data, linkedit_pos + 48, needed)
+            needed_vm = ((needed + 16383) // 16384) * 16384
+            if needed_vm > le_vmsize:
+                struct.pack_into("<Q", data, linkedit_pos + 32, needed_vm)
+        open(p, "wb").write(data)
+PYM
 xattr -cs out/Default/Chromium.app
+find out/Default/Chromium.app -type f \( -name "*.dylib" -o -name "app_mode_loader" \) -exec codesign --force --sign - {} \;
 codesign --force --deep --sign - out/Default/Chromium.app
 
 rm -f "$_dmg_path"
