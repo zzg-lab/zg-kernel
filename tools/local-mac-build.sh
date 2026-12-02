@@ -137,6 +137,22 @@ PYEOF
   echo "使用兼容 SDK: $_patched_sdk" | tee -a "$_log_file"
 fi
 
+# Xcode 27+ SDK math.h 会带 __need_infinity_nan 预包含 <float.h>，
+# 导致 Chromium 148 libc++/src/include/float.h 提前锁死 _LIBCPP_FLOAT_H 宏。
+_libcpp_float="$_src_dir/third_party/libc++/src/include/float.h"
+if [[ -f "$_libcpp_float" ]] && ! grep -q "__need_infinity_nan" "$_libcpp_float"; then
+  python3 - "$_libcpp_float" <<'PYF'
+import sys
+fp = sys.argv[1]
+s = open(fp).read()
+t = "#ifndef _LIBCPP_FLOAT_H\n#define _LIBCPP_FLOAT_H"
+r = "#if defined(__need_infinity_nan)\n#  include_next <float.h>\n#elif !defined(_LIBCPP_FLOAT_H)\n#define _LIBCPP_FLOAT_H"
+if t in s:
+    open(fp, "w").write(s.replace(t, r, 1))
+    print("Patched Xcode 27+ libc++ float.h guard:", fp)
+PYF
+fi
+
 cd "$_src_dir"
 if [[ ! -f "out/Default/build.ninja" ]]; then
   mkdir -p out/Default
