@@ -13,8 +13,11 @@ _main_repo="$_root_dir/ungoogled-chromium"
 _log_file="$_root_dir/build/local_build.log"
 _jobs="${NINJA_JOBS:-6}"
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-mkdir -p "$_root_dir/build"
+export PATH="$HOME/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+for _pybin in "$HOME"/Library/Python/*/bin; do
+  [[ -d "$_pybin" ]] && export PATH="$_pybin:$PATH"
+done
+mkdir -p "$_root_dir/build" "$HOME/bin"
 
 echo "=== [1/6] 环境与磁盘预检 ===" | tee -a "$_log_file"
 echo "CPU: $(sysctl -n machdep.cpu.brand_string) ($(sysctl -n hw.ncpu) cores)" | tee -a "$_log_file"
@@ -28,14 +31,32 @@ if ! xcodebuild -version >/dev/null 2>&1; then
 fi
 xcodebuild -version | tee -a "$_log_file"
 
-echo "=== [2/6] 安装构建工具依赖 (ninja / coreutils / python 包) ===" | tee -a "$_log_file"
-if ! command -v brew >/dev/null 2>&1; then
-  echo "ERROR: 未检测到 Homebrew，请先安装 Homebrew 或手动安装 ninja/coreutils" >&2
-  exit 1
+echo "=== [2/6] 安装构建工具依赖 (ninja / greadlink / python 包) ===" | tee -a "$_log_file"
+if ! command -v greadlink >/dev/null 2>&1; then
+  if command -v brew >/dev/null 2>&1; then
+    brew install coreutils
+  else
+    cat > "$HOME/bin/greadlink" <<'EOF'
+#!/usr/bin/env bash
+python3 -c 'import os, sys; print(os.path.realpath(sys.argv[-1]))' "$@"
+EOF
+    chmod +x "$HOME/bin/greadlink"
+    echo "Created lightweight greadlink shim at $HOME/bin/greadlink" | tee -a "$_log_file"
+  fi
 fi
-command -v ninja >/dev/null 2>&1 || brew install ninja
-command -v greadlink >/dev/null 2>&1 || brew install coreutils
+if ! command -v ninja >/dev/null 2>&1; then
+  if command -v brew >/dev/null 2>&1; then
+    brew install ninja
+  else
+    python3 -m pip install --user -i https://pypi.tuna.tsinghua.edu.cn/simple ninja || \
+      python3 -m pip install --user ninja
+    for _pybin in "$HOME"/Library/Python/*/bin; do
+      [[ -d "$_pybin" ]] && export PATH="$_pybin:$PATH"
+    done
+  fi
+fi
 python3 -c "import socks, httplib2" 2>/dev/null || \
+  python3 -m pip install --user -i https://pypi.tuna.tsinghua.edu.cn/simple PySocks httplib2 || \
   python3 -m pip install --break-system-packages PySocks httplib2 || \
   python3 -m pip install --user PySocks httplib2
 
