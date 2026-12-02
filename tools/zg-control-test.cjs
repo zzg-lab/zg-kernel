@@ -353,6 +353,7 @@ async function main() {
         ],
       });
       await client.call('input.mouseClick', { tabId, x: cx, y: cy, button: 'left', pressMs: 45 });
+      await new Promise((r) => setTimeout(r, 100));
       const txt = await client.call('dom.getText', { tabId, selector: '#status' });
       assert(txt.found && txt.value.includes('clicked:1:trusted=true'), JSON.stringify(txt));
       return txt.value;
@@ -366,6 +367,7 @@ async function main() {
         y: inp.rect.y + inp.rect.h / 2,
       });
       await client.call('input.insertText', { tabId, text: '知更内核私有通道测试' });
+      await new Promise((r) => setTimeout(r, 80));
       const val = await client.call('dom.getAttr', { tabId, selector: '#text-input', attr: 'value' });
       assert(val.found && val.value === '知更内核私有通道测试', JSON.stringify(val));
       return `value="${val.value}"`;

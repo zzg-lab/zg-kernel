@@ -356,6 +356,7 @@ async function main() {
         x: qSame.rect.x + qSame.rect.w / 2,
         y: qSame.rect.y + qSame.rect.h / 2,
       });
+      await new Promise((r) => setTimeout(r, 100));
       const stSame = await A.client.call('dom.getText', { tabId: tabA, selector: '#same-status', frameId: qSame.frameId });
       assert(stSame.value === 'same:trusted=true', `same iframe click failed: ${JSON.stringify(stSame)}`);
 
@@ -366,6 +367,7 @@ async function main() {
         x: qOopif.rect.x + qOopif.rect.w / 2,
         y: qOopif.rect.y + qOopif.rect.h / 2,
       });
+      await new Promise((r) => setTimeout(r, 100));
       const stOopif = await A.client.call('dom.getText', { tabId: tabA, selector: '#oopif-status', frameId: qOopif.frameId });
       assert(stOopif.value === 'oopif:trusted=true', `OOPIF click failed: ${JSON.stringify(stOopif)}`);
       return `same=(${Math.round(qSame.rect.x)},${Math.round(qSame.rect.y)}) oopif=(${Math.round(qOopif.rect.x)},${Math.round(qOopif.rect.y)}) both isTrusted=true`;
@@ -381,6 +383,7 @@ async function main() {
         clickCount: 2,
         pressMs: 30,
       });
+      await new Promise((r) => setTimeout(r, 100));
       const dblSt = await A.client.call('dom.getText', { tabId: tabA, selector: '#dbl-status' });
       assert(dblSt.value === 'dbl:trusted=true', `dblclick failed: ${JSON.stringify(dblSt)}`);
 
