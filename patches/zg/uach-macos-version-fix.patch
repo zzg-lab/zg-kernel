@@ -1,0 +1,49 @@
+--- a/third_party/blink/common/user_agent/user_agent_metadata.cc
++++ b/third_party/blink/common/user_agent/user_agent_metadata.cc
+@@ -315,6 +315,7 @@
+   using namespace ungoogled::fingerprint;
+   const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+ 
++  std::string version;
+   if (command_line->HasSwitch(switches::kFingerprintBrand)) {
+     std::string brand = base::ToLowerASCII(
+         command_line->GetSwitchValueASCII(switches::kFingerprintBrand));
+@@ -324,20 +325,34 @@
+     }
+     // 2. Non-Chrome brand (Edge) -> use latest Chromium version
+     if (brand != "chrome" && !brand.empty()) {
+-      return kChromiumVersions[0];
++      version = kChromiumVersions[0];
+     }
+   }
+ 
+   // 3. Check if has fingerprint seed
+-  if (command_line->HasSwitch(switches::kFingerprint)) {
++  if (version.empty() && command_line->HasSwitch(switches::kFingerprint)) {
+     int seed = 0;
+     base::StringToInt(
+         command_line->GetSwitchValueASCII(switches::kFingerprint), &seed);
+-    return kChromiumVersions[seed % std::size(kChromiumVersions)];
++    version = kChromiumVersions[seed % std::size(kChromiumVersions)];
+   }
+ 
+   // 4. Return first version
+-  return kChromiumVersions[0];
++  if (version.empty()) {
++    version = kChromiumVersions[0];
++  }
++
++  // zg (WP11): On macOS profile, prefer 148.0.7778.216 (100% Stable rollout on
++  // mac_arm64) over 148.0.7778.217. Windows and other profiles remain unchanged.
++  if (version == "148.0.7778.217" &&
++      command_line->HasSwitch(switches::kFingerprintPlatform) &&
++      base::ToLowerASCII(
++          command_line->GetSwitchValueASCII(switches::kFingerprintPlatform)) ==
++          "macos") {
++    return "148.0.7778.216";
++  }
++
++  return version;
+ }
+ 
+ // Helper to extract major version from full version string
