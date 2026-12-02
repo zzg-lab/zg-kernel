@@ -1,0 +1,163 @@
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -28,6 +28,8 @@
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLocation[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintTimezone[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceMemory[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMenubarHeight[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDockHeight[];
+ }
+ 
+ #endif  // THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -54,4 +54,10 @@
+ // Explicit navigator.deviceMemory value (GB). Overrides the seed-derived value.
+ const char kFingerprintDeviceMemory[] = "fingerprint-device-memory";
+ 
++// Specify the macOS menu bar height (px) for screen.availTop / availHeight.
++const char kFingerprintMenubarHeight[] = "fingerprint-menubar-height";
++
++// Specify the macOS Dock height (px) subtracted from screen.availHeight.
++const char kFingerprintDockHeight[] = "fingerprint-dock-height";
++
+ }  // namespace switches
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3788,6 +3788,8 @@
+       switches::kFingerprintLocation,
+       switches::kFingerprintTimezone,
+       switches::kFingerprintDeviceMemory,
++      switches::kFingerprintMenubarHeight,
++      switches::kFingerprintDockHeight,
+       switches::kForceDeviceScaleFactor,
+       switches::kForceDisplayColorProfile,
+       switches::kForceHighContrast,
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -54,6 +54,7 @@
+ #include "components/input/render_widget_host_input_event_router.h"
+ #include "components/input/timeout_monitor.h"
+ #include "components/input/utils.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/viz/common/features.h"
+ #include "components/viz/common/frame_sinks/copy_output_result.h"
+ #include "components/viz/host/host_frame_sink_manager.h"
+@@ -1907,25 +1908,108 @@
+   observers_.RemoveObserver(observer);
+ }
+ 
+-display::ScreenInfo RenderWidgetHostImpl::GetScreenInfo() const {
+-  TRACE_EVENT0("renderer_host", "RenderWidgetHostImpl::GetScreenInfo");
++namespace {
+ 
+-  if (view_) {
+-    return view_->GetScreenInfo();
++// zg (WP2): Read --fingerprint-screen-width / --fingerprint-screen-height.
++bool GetFingerprintScreenSize(int* out_width, int* out_height) {
++  const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
++  if (!cmd->HasSwitch(switches::kFingerprintScreenWidth) ||
++      !cmd->HasSwitch(switches::kFingerprintScreenHeight)) {
++    return false;
+   }
++  int w = 0;
++  int h = 0;
++  if (!base::StringToInt(
++          cmd->GetSwitchValueASCII(switches::kFingerprintScreenWidth), &w) ||
++      !base::StringToInt(
++          cmd->GetSwitchValueASCII(switches::kFingerprintScreenHeight), &h) ||
++      w <= 0 || h <= 0) {
++    return false;
++  }
++  *out_width = w;
++  *out_height = h;
++  return true;
++}
+ 
+-  // If this widget has not been connected to a view yet (or has been
+-  // disconnected), the display code may be using a fake primary display.
++// zg (WP2): Override ScreenInfo rect/available_rect and collapse multi-display.
++void ApplyFingerprintScreenInfo(display::ScreenInfo& info) {
++  int width = 0;
++  int height = 0;
++  if (!GetFingerprintScreenSize(&width, &height)) {
++    return;
++  }
++
++  // Fallback insets come from the host display (no hardcoded constants).
++  int top_inset = std::max(0, info.available_rect.y() - info.rect.y());
++  int bottom_inset =
++      std::max(0, info.rect.bottom() - info.available_rect.bottom());
++
++  const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
++  if (cmd->HasSwitch(switches::kFingerprintMenubarHeight)) {
++    int v = 0;
++    if (base::StringToInt(
++            cmd->GetSwitchValueASCII(switches::kFingerprintMenubarHeight),
++            &v) &&
++        v >= 0) {
++      top_inset = v;
++    }
++  }
++  if (cmd->HasSwitch(switches::kFingerprintDockHeight)) {
++    int v = 0;
++    if (base::StringToInt(
++            cmd->GetSwitchValueASCII(switches::kFingerprintDockHeight),
++            &v) &&
++        v >= 0) {
++      bottom_inset = v;
++    }
++  }
++  if (top_inset + bottom_inset >= height) {
++    top_inset = 0;
++    bottom_inset = 0;
++  }
++
++  info.rect = gfx::Rect(0, 0, width, height);
++  info.available_rect =
++      gfx::Rect(0, top_inset, width, height - top_inset - bottom_inset);
++  info.is_extended = false;
++  info.is_primary = true;
++}
++
++void ApplyFingerprintScreenInfos(display::ScreenInfos& infos) {
++  int width = 0;
++  int height = 0;
++  if (!GetFingerprintScreenSize(&width, &height)) {
++    return;
++  }
++  display::ScreenInfo current = infos.current();
++  ApplyFingerprintScreenInfo(current);
++  infos = display::ScreenInfos(current);
++}
++
++}  // namespace
++
++display::ScreenInfo RenderWidgetHostImpl::GetScreenInfo() const {
++  TRACE_EVENT0("renderer_host", "RenderWidgetHostImpl::GetScreenInfo");
++
+   display::ScreenInfo screen_info;
+-  display::DisplayUtil::GetDefaultScreenInfo(&screen_info);
++  if (view_) {
++    screen_info = view_->GetScreenInfo();
++  } else {
++    // If this widget has not been connected to a view yet (or has been
++    // disconnected), the display code may be using a fake primary display.
++    display::DisplayUtil::GetDefaultScreenInfo(&screen_info);
++  }
++  ApplyFingerprintScreenInfo(screen_info);
+   return screen_info;
+ }
+ 
+ display::ScreenInfos RenderWidgetHostImpl::GetScreenInfos() const {
+   TRACE_EVENT0("renderer_host", "RenderWidgetHostImpl::GetScreenInfos");
+ 
+-  return view_ ? view_->GetScreenInfos()
+-               : display::ScreenInfos(GetScreenInfo());
++  display::ScreenInfos infos = view_ ? view_->GetScreenInfos()
++                                     : display::ScreenInfos(GetScreenInfo());
++  ApplyFingerprintScreenInfos(infos);
++  return infos;
+ }
+ 
+ float RenderWidgetHostImpl::GetDeviceScaleFactor() {
