@@ -43,8 +43,8 @@ diff --git a/ui/base/clipboard/clipboard_non_backed.h b/ui/base/clipboard/clipbo
    static ClipboardNonBacked* GetForCurrentThread();
  
 +  // Factory for isolated per-process in-memory clipboard (zg-control).
-+  static std::unique_ptr<ClipboardNonBacked> CreateForZgControl() {
-+    return std::unique_ptr<ClipboardNonBacked>(new ClipboardNonBacked());
++  static std::unique_ptr<Clipboard> CreateForZgControl() {
++    return std::unique_ptr<Clipboard>(new ClipboardNonBacked());
 +  }
 +
    ClipboardNonBacked(const ClipboardNonBacked&) = delete;
