@@ -1,0 +1,142 @@
+# WP10: Battery Status API override (--fingerprint-battery)
+# Single-point battery_status_ override in BatteryManager; strict [0,1] finite check; 60s granularity.
+
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -33,6 +33,7 @@
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintGpu[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintFonts[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintVoices[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintBattery[];
+ 
+ COMPONENT_EXPORT(UNGOOGLED)
+ bool ParseFingerprintLocation(double* latitude,
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -77,6 +77,9 @@
+ // Comma-separated UTF-8 voice name whitelist for speechSynthesis.getVoices().
+ const char kFingerprintVoices[] = "fingerprint-voices";
+ 
++// Spoof Battery Status API ("desktop" or "laptop:<level>,<charging>").
++const char kFingerprintBattery[] = "fingerprint-battery";
++
+ bool ParseFingerprintLocation(double* latitude,
+                               double* longitude,
+                               double* accuracy) {
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3793,6 +3793,7 @@
+       switches::kFingerprintGpu,
+       switches::kFingerprintFonts,
+       switches::kFingerprintVoices,
++      switches::kFingerprintBattery,
+       switches::kForceDeviceScaleFactor,
+       switches::kForceDisplayColorProfile,
+       switches::kForceHighContrast,
+--- a/third_party/blink/renderer/modules/battery/battery_manager.cc
++++ b/third_party/blink/renderer/modules/battery/battery_manager.cc
+@@ -4,6 +4,17 @@
+ 
+ #include "third_party/blink/renderer/modules/battery/battery_manager.h"
+ 
++#include <cmath>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/command_line.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "base/time/time.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "third_party/blink/public/mojom/frame/lifecycle.mojom-blink.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+@@ -16,6 +27,63 @@
+ 
+ namespace blink {
+ 
++namespace {
++
++std::optional<BatteryStatus> ParseFingerprintBatteryOverride() {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line || !command_line->HasSwitch(switches::kFingerprintBattery)) {
++    return std::nullopt;
++  }
++  const std::string raw = base::ToLowerASCII(base::TrimWhitespaceASCII(
++      command_line->GetSwitchValueASCII(switches::kFingerprintBattery),
++      base::TRIM_ALL));
++  if (raw.empty()) {
++    return std::nullopt;
++  }
++  if (raw == "desktop") {
++    return BatteryStatus(true, base::Seconds(0), base::TimeDelta::Max(), 1.0);
++  }
++  constexpr char kLaptopPrefix[] = "laptop:";
++  if (!raw.starts_with(kLaptopPrefix)) {
++    return std::nullopt;
++  }
++  const std::vector<std::string> parts =
++      base::SplitString(raw.substr(sizeof(kLaptopPrefix) - 1), ",",
++                        base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
++  if (parts.size() != 2) {
++    return std::nullopt;
++  }
++  double level = 0.0;
++  if (!base::StringToDouble(parts[0], &level) || !std::isfinite(level) ||
++      level < 0.0 || level > 1.0) {
++    return std::nullopt;
++  }
++  bool charging = false;
++  if (parts[1] == "1" || parts[1] == "true") {
++    charging = true;
++  } else if (parts[1] == "0" || parts[1] == "false") {
++    charging = false;
++  } else {
++    return std::nullopt;
++  }
++  // Align time estimates to 60-second granularity matching macOS Chrome.
++  if (charging) {
++    if (level >= 1.0) {
++      return BatteryStatus(true, base::Seconds(0), base::TimeDelta::Max(),
++                           level);
++    }
++    const double charging_seconds = std::round((1.0 - level) * 120.0) * 60.0;
++    return BatteryStatus(true, base::Seconds(charging_seconds),
++                         base::TimeDelta::Max(), level);
++  }
++  const double discharging_seconds = std::round(level * 480.0) * 60.0;
++  return BatteryStatus(false, base::TimeDelta::Max(),
++                       base::Seconds(discharging_seconds), level);
++}
++
++}  // namespace
++
+ const char BatteryManager::kSupplementName[] = "BatteryManager";
+ 
+ // static
+@@ -58,6 +126,9 @@
+       PlatformEventController(*navigator.DomWindow()),
+       battery_dispatcher_(
+           MakeGarbageCollected<BatteryDispatcher>(navigator.DomWindow())) {
++  if (auto override_status = ParseFingerprintBatteryOverride()) {
++    battery_status_ = *override_status;
++  }
+   UpdateStateIfNeeded();
+ }
+ 
+@@ -99,7 +170,11 @@
+   DCHECK(battery_property_);
+ 
+   BatteryStatus old_status = battery_status_;
+-  battery_status_ = *battery_dispatcher_->LatestData();
++  if (auto override_status = ParseFingerprintBatteryOverride()) {
++    battery_status_ = *override_status;
++  } else {
++    battery_status_ = *battery_dispatcher_->LatestData();
++  }
+ 
+   if (battery_property_->GetState() == BatteryProperty::kPending) {
+     battery_property_->Resolve(this);

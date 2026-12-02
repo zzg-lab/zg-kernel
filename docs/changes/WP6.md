@@ -67,5 +67,9 @@
    - 期望：
      - 成功回调触发（无 `PERMISSION_DENIED` 或超时）；
      - `pos.coords.latitude === 31.2304`、`pos.coords.longitude === 121.4737`、`pos.coords.accuracy === 25`；
-     - `Math.abs(Date.now() - pos.timestamp) < 5000`；
-     - 同环境重开坐标一致；不传 `--fingerprint-location` 时行为与系统 Chrome 一致。
+      - `Math.abs(Date.now() - pos.timestamp) < 5000`；
+      - 同环境重开坐标一致；不传 `--fingerprint-location` 时行为与系统 Chrome 一致。
+3. **新签名内核 + 系统定位未决定状态实测（规划方追加验收项）**：
+   - 使用新 ad-hoc 签名的内核（macOS TCC 对该 `Chromium.app` 处于 `kNotDetermined` 状态），全新临时 profile 启动并传入 `--fingerprint-location=31.2304,121.4737,25`；
+   - 页面调用 `navigator.geolocation.getCurrentPosition(...)`，用户在浏览器站点级授权弹窗点击「允许」；
+   - 期望：**全程不弹出 macOS 系统级定位授权框**，且页面成功读到设定的 `31.2304 / 121.4737 / 25`。

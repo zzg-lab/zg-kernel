@@ -1,0 +1,212 @@
+# WP6: Geolocation coordinate override (--fingerprint-location)
+# Plan A: skip macOS OS TCC downgrade when CLI override is valid, keep site permission prompts, never start host CoreLocation, restore CLI override after DevTools ClearOverride.
+
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -32,6 +32,11 @@
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDockHeight[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintGpu[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintFonts[];
++
++COMPONENT_EXPORT(UNGOOGLED)
++bool ParseFingerprintLocation(double* latitude,
++                              double* longitude,
++                              double* accuracy);
+ }
+ 
+ #endif  // THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -4,6 +4,14 @@
+ 
+ #include "components/ungoogled/ungoogled_switches.h"
+ 
++#include <cmath>
++#include <string>
++#include <vector>
++
++#include "base/command_line.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++
+ namespace switches {
+ 
+ // Enable fingerprinting deception for getClientRects and getBoundingClientRect
+@@ -66,4 +74,49 @@
+ // Comma-separated UTF-8 font family whitelist for CSS/Canvas font lookup.
+ const char kFingerprintFonts[] = "fingerprint-fonts";
+ 
++bool ParseFingerprintLocation(double* latitude,
++                              double* longitude,
++                              double* accuracy) {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line || !command_line->HasSwitch(kFingerprintLocation)) {
++    return false;
++  }
++  const std::string raw =
++      command_line->GetSwitchValueASCII(kFingerprintLocation);
++  if (raw.empty()) {
++    return false;
++  }
++  const std::vector<std::string> parts = base::SplitString(
++      raw, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
++  if (parts.size() != 2 && parts.size() != 3) {
++    return false;
++  }
++  double lat = 0.0;
++  double lng = 0.0;
++  double acc = 20.0;
++  if (!base::StringToDouble(parts[0], &lat) ||
++      !base::StringToDouble(parts[1], &lng)) {
++    return false;
++  }
++  if (parts.size() == 3 && !base::StringToDouble(parts[2], &acc)) {
++    return false;
++  }
++  if (!std::isfinite(lat) || lat < -90.0 || lat > 90.0 ||
++      !std::isfinite(lng) || lng < -180.0 || lng > 180.0 ||
++      !std::isfinite(acc) || acc <= 0.0) {
++    return false;
++  }
++  if (latitude) {
++    *latitude = lat;
++  }
++  if (longitude) {
++    *longitude = lng;
++  }
++  if (accuracy) {
++    *accuracy = acc;
++  }
++  return true;
++}
++
+ }  // namespace switches
+--- a/services/device/geolocation/BUILD.gn
++++ b/services/device/geolocation/BUILD.gn
+@@ -53,6 +53,7 @@
+     "//base",
+     "//components/content_settings/core/common:features",
+     "//components/device_event_log",
++    "//components/ungoogled:ungoogled_switches",
+     "//mojo/public/cpp/bindings",
+     "//mojo/public/cpp/system",
+     "//net",
+--- a/components/permissions/BUILD.gn
++++ b/components/permissions/BUILD.gn
+@@ -178,6 +178,7 @@
+       "contexts/geolocation_permission_context_system.cc",
+       "contexts/geolocation_permission_context_system.h",
+     ]
++    deps += [ "//components/ungoogled:ungoogled_switches" ]
+   }
+   if (enable_guest_view) {
+     deps += [ "//components/guest_view/browser" ]
+--- a/components/permissions/contexts/geolocation_permission_context_system.cc
++++ b/components/permissions/contexts/geolocation_permission_context_system.cc
+@@ -8,6 +8,7 @@
+ #include "components/content_settings/core/browser/content_settings_registry.h"
+ #include "components/content_settings/core/common/content_settings.h"
+ #include "components/content_settings/core/common/features.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "services/device/public/cpp/geolocation/location_system_permission_status.h"
+ 
+@@ -58,6 +59,13 @@
+     }
+   }
+ 
++  // When --fingerprint-location provides a valid static coordinate override,
++  // GeolocationImpl never touches macOS CoreLocation, so skip OS TCC downgrade
++  // while preserving site-level permission prompts and denials above.
++  if (switches::ParseFingerprintLocation(nullptr, nullptr, nullptr)) {
++    return site_permission;
++  }
++
+   switch (system_permission_) {
+     case LocationSystemPermissionStatus::kNotDetermined:
+       return is_permission_content_setting
+--- a/services/device/geolocation/geolocation_impl.h
++++ b/services/device/geolocation/geolocation_impl.h
+@@ -80,6 +80,10 @@
+   // subsequently been called, `nullptr` otherwise.
+   mojom::GeopositionResultPtr position_override_;
+ 
++  // Set when --fingerprint-location specifies a valid static coordinate.
++  // Lower priority than DevTools `position_override_`; restored on ClearOverride.
++  mojom::GeopositionResultPtr cli_position_override_;
++
+   mojom::GeopositionResultPtr current_result_;
+ 
+   // True if the client has requested high accuracy. The actual accuracy used
+--- a/services/device/geolocation/geolocation_impl.cc
++++ b/services/device/geolocation/geolocation_impl.cc
+@@ -10,6 +10,8 @@
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/time/time.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "services/device/geolocation/geolocation_context.h"
+ #include "services/device/public/cpp/geolocation/geoposition.h"
+ 
+@@ -20,6 +22,24 @@
+   base::UmaHistogramEnumeration("Geolocation.GeolocationImpl.ClientId",
+                                 client_id);
+ }
++
++mojom::GeopositionResultPtr BuildCliLocationOverride() {
++  double lat = 0.0;
++  double lng = 0.0;
++  double accuracy = 20.0;
++  if (!switches::ParseFingerprintLocation(&lat, &lng, &accuracy)) {
++    return nullptr;
++  }
++  auto position = mojom::Geoposition::New();
++  position->latitude = lat;
++  position->longitude = lng;
++  position->accuracy = accuracy;
++  position->timestamp = base::Time::Now();
++  if (!ValidateGeoposition(*position)) {
++    return nullptr;
++  }
++  return mojom::GeopositionResult::NewPosition(std::move(position));
++}
+ }  // namespace
+ 
+ GeolocationImpl::GeolocationImpl(mojo::PendingReceiver<Geolocation> receiver,
+@@ -31,6 +51,7 @@
+       url_(requesting_url),
+       client_id_(client_id),
+       context_(context),
++      cli_position_override_(BuildCliLocationOverride()),
+       high_accuracy_hint_(false),
+       has_precise_permission_(has_precise_permission) {
+   DCHECK(context_);
+@@ -65,6 +86,15 @@
+ }
+ 
+ void GeolocationImpl::StartListeningForUpdates() {
++  if (cli_position_override_) {
++    mojom::GeopositionResultPtr result = cli_position_override_->Clone();
++    if (result->is_position()) {
++      result->get_position()->timestamp = base::Time::Now();
++    }
++    OnLocationUpdate(*result);
++    return;
++  }
++
+   const bool effective_high_accuracy =
+       high_accuracy_hint_ && has_precise_permission_;
+ 
+@@ -107,6 +137,10 @@
+   position_callback_ = std::move(callback);
+ 
+   if (current_result_) {
++    if (!position_override_ && cli_position_override_ &&
++        current_result_->is_position()) {
++      current_result_->get_position()->timestamp = base::Time::Now();
++    }
+     ReportCurrentPosition();
+   }
+   RecordUmaGeolocationImplClientId(client_id_);

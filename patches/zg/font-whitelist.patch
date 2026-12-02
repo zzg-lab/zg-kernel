@@ -1,0 +1,225 @@
+# WP5: Custom font family whitelist (--fingerprint-fonts)
+# Decoupled from --fingerprint; preserves character fallback and matches local() by resolved typeface family.
+
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -31,6 +31,7 @@
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMenubarHeight[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDockHeight[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintGpu[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintFonts[];
+ }
+ 
+ #endif  // THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -63,4 +63,7 @@
+ // Explicitly select a WebGL GPU profile by name (e.g. apple-m2/apple-m4/apple-m5).
+ const char kFingerprintGpu[] = "fingerprint-gpu";
+ 
++// Comma-separated UTF-8 font family whitelist for CSS/Canvas font lookup.
++const char kFingerprintFonts[] = "fingerprint-fonts";
++
+ }  // namespace switches
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3791,6 +3791,7 @@
+       switches::kFingerprintMenubarHeight,
+       switches::kFingerprintDockHeight,
+       switches::kFingerprintGpu,
++      switches::kFingerprintFonts,
+       switches::kForceDeviceScaleFactor,
+       switches::kForceDisplayColorProfile,
+       switches::kForceHighContrast,
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -33,14 +33,18 @@
+ #include <limits>
+ #include <memory>
+ #include <set>
++#include <unordered_set>
+ #include <vector>
+ 
+ #include "base/command_line.h"
+ #include "base/debug/alias.h"
+ #include "base/feature_list.h"
++#include "base/no_destructor.h"
+ #include "base/notreached.h"
+ #include "base/strings/escape.h"
+ #include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
+ #include "base/system/sys_info.h"
+ #include "base/timer/elapsed_timer.h"
+ #include "base/trace_event/process_memory_dump.h"
+@@ -71,6 +75,8 @@
+ #include "third_party/blink/renderer/platform/wtf/text/code_point_iterator.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
++#include "third_party/skia/include/core/SkString.h"
++#include "third_party/skia/include/core/SkTypeface.h"
+ #include "ui/gfx/font_list.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -242,7 +248,122 @@
+   return basic_fonts.count(font_family) > 0;
+ }
+ 
++// Mandatory system/fallback fonts preserved in --fingerprint-fonts whitelist mode
++// (includes all Chromium 148 chrome/app/resources/locale_settings_mac.grd
++// defaults plus macOS fallback/emoji and CSS generic aliases; kept separate
++// from 006's IsBasicFont so existing seed behavior is untouched and common
++// fonts like Arial/Helvetica Neue/Times New Roman/Courier New remain hideable).
++static bool IsWhitelistMandatoryFont(const std::string& lower_family) {
++  static const base::NoDestructor<std::unordered_set<std::string>> mandatory({
++      // CSS generic & system UI aliases
++      "-webkit-standard",
++      "system-ui",
++      "blinkmacsystemfont",
++      "-apple-system",
++      "serif",
++      "sans-serif",
++      "monospace",
++      "cursive",
++      "fantasy",
++      "math",
++      // locale_settings_mac.grd defaults (English / generic)
++      "times",
++      "menlo",
++      "roboto",
++      "helvetica",
++      "apple chancery",
++      "papyrus",
++      "stix two math",
++      // locale_settings_mac.grd defaults (Japanese)
++      "hiragino kaku gothic pron",
++      "osaka",
++      "biz udgothic",
++      "hiragino mincho pron",
++      // locale_settings_mac.grd defaults (Korean)
++      "apple sd gothic neo",
++      "applemyungjo",
++      // locale_settings_mac.grd defaults (Simplified Chinese)
++      "pingfang sc",
++      "stheiti",
++      "songti sc",
++      "kaiti sc",
++      // locale_settings_mac.grd defaults (Traditional Chinese)
++      "pingfang tc",
++      "heiti tc",
++      "songti tc",
++      "kaiti tc",
++      // locale_settings_mac.grd defaults (Devanagari)
++      "devanagari mt",
++      "kohinoor devanagari",
++      // macOS last-resort fallback & emoji
++      "lucida grande",
++      "courier",
++      "apple color emoji",
++      "pingfang hk",
++  });
++  return mandatory->count(lower_family) > 0;
++}
+ 
++static const std::unordered_set<std::string>& GetFingerprintFontWhitelist() {
++  static const base::NoDestructor<std::unordered_set<std::string>> whitelist(
++      [] {
++        std::unordered_set<std::string> result;
++        const base::CommandLine* command_line =
++            base::CommandLine::ForCurrentProcess();
++        if (!command_line->HasSwitch(switches::kFingerprintFonts)) {
++          return result;
++        }
++        const std::string raw =
++            command_line->GetSwitchValueUTF8(switches::kFingerprintFonts);
++        for (const std::string& item : base::SplitString(
++                 raw, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++          result.insert(base::ToLowerASCII(item));
++        }
++        return result;
++      }());
++  return *whitelist;
++}
++
++static bool IsTypefaceAllowedByWhitelist(
++    SkTypeface* typeface,
++    const std::unordered_set<std::string>& whitelist) {
++  if (!typeface) {
++    return false;
++  }
++  SkString primary_family;
++  typeface->getFamilyName(&primary_family);
++  if (!primary_family.isEmpty()) {
++    const std::string lower_primary = base::ToLowerASCII(
++        std::string(primary_family.c_str(), primary_family.size()));
++    if (IsWhitelistMandatoryFont(lower_primary) ||
++        whitelist.count(lower_primary) > 0) {
++      return true;
++    }
++  }
++  SkTypeface::LocalizedStrings* iter = typeface->createFamilyNameIterator();
++  if (iter) {
++    SkTypeface::LocalizedString localized;
++    bool matched = false;
++    while (iter->next(&localized)) {
++      if (localized.fString.isEmpty()) {
++        continue;
++      }
++      const std::string lower_loc = base::ToLowerASCII(
++          std::string(localized.fString.c_str(), localized.fString.size()));
++      if (IsWhitelistMandatoryFont(lower_loc) ||
++          whitelist.count(lower_loc) > 0) {
++        matched = true;
++        break;
++      }
++    }
++    iter->unref();
++    if (matched) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ const FontPlatformData* FontCache::GetFontPlatformData(
+     const FontDescription& font_description,
+     const FontFaceCreationParams& creation_params,
+@@ -262,6 +383,38 @@
+ #endif
+ 
+   const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++  // Custom font whitelist (--fingerprint-fonts): decoupled from --fingerprint,
++  // only filters name-based lookups (never character fallback or last-resort).
++  if (command_line->HasSwitch(switches::kFingerprintFonts) &&
++      (!command_line->HasSwitch(switches::kDisableSpoofing) ||
++       command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++               .find("font") == std::string::npos) &&
++      creation_params.CreationType() == kCreateFontByFamily &&
++      alternate_font_name != AlternateFontName::kLastResort) {
++    const auto& whitelist = GetFingerprintFontWhitelist();
++    if (!whitelist.empty()) {
++      const std::string lower_requested =
++          base::ToLowerASCII(creation_params.Family().Utf8());
++      if (alternate_font_name != AlternateFontName::kLocalUniqueFace &&
++          IsWhitelistMandatoryFont(lower_requested)) {
++        return font_platform_data_cache_.GetOrCreateFontPlatformData(
++            this, font_description, creation_params, alternate_font_name);
++      }
++      // Resolve first and check the typeface's actual family names (primary +
++      // all localized family names) so English names, localized CJK names, and
++      // @font-face local() PostScript/full names behave identically.
++      const FontPlatformData* result =
++          font_platform_data_cache_.GetOrCreateFontPlatformData(
++              this, font_description, creation_params, alternate_font_name);
++      if (!result || !result->Typeface()) {
++        return nullptr;
++      }
++      return IsTypefaceAllowedByWhitelist(result->Typeface(), whitelist)
++                 ? result
++                 : nullptr;
++    }
++  }
++
+   // 字体指纹处理逻辑 - 不应用于最后手段字体
+   if (command_line->HasSwitch(switches::kFingerprint) &&
+       (!command_line->HasSwitch(switches::kDisableSpoofing) ||

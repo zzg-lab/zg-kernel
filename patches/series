@@ -17,4 +17,9 @@ zg/device-memory-switch.patch
 zg/uach-macos-version-fix.patch
 zg/screen-spoof.patch
 zg/gpu-select-and-m5.patch
+zg/font-whitelist.patch
+zg/geolocation-override.patch
+zg/speech-voices-filter.patch
+zg/battery-spoof.patch
+zg/noise-level-switch.patch
 zg/zg-control-m1.patch

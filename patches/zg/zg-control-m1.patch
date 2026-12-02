@@ -15,26 +15,28 @@ ZG_CONTROL_TOKEN env var) with:
 diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
 --- a/components/ungoogled/ungoogled_switches.h
 +++ b/components/ungoogled/ungoogled_switches.h
-@@ -31,6 +31,7 @@
- COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMenubarHeight[];
- COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDockHeight[];
- COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintGpu[];
+@@ -35,6 +35,7 @@
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintVoices[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintBattery[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintNoise[];
 +COMPONENT_EXPORT(UNGOOGLED) extern const char kZgControlSocket[];
- }
  
- #endif  // THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+ COMPONENT_EXPORT(UNGOOGLED)
+ bool ParseFingerprintLocation(double* latitude,
 diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
 --- a/components/ungoogled/ungoogled_switches.cc
 +++ b/components/ungoogled/ungoogled_switches.cc
-@@ -63,4 +63,8 @@
- // Explicitly select a WebGL GPU profile by name (e.g. apple-m2/apple-m4/apple-m5).
- const char kFingerprintGpu[] = "fingerprint-gpu";
+@@ -81,6 +81,10 @@
+ // Per-category noise strength ("canvas:1-3,webgl:1-3,audio:1-3,rects:1-3").
+ const char kFingerprintNoise[] = "fingerprint-noise";
  
 +// Unix Domain Socket path for the private Browser Process control channel (zg-control).
 +// Auth token MUST be passed via ZG_CONTROL_TOKEN env var, never on the command line.
 +const char kZgControlSocket[] = "zg-control-socket";
 +
- }  // namespace switches
+ bool ParseFingerprintLocation(double* latitude,
+                               double* longitude,
+                               double* accuracy) {
 diff --git a/ui/base/clipboard/clipboard_non_backed.h b/ui/base/clipboard/clipboard_non_backed.h
 --- a/ui/base/clipboard/clipboard_non_backed.h
 +++ b/ui/base/clipboard/clipboard_non_backed.h

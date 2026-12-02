@@ -1,0 +1,92 @@
+# WP8: SpeechSynthesis voice list subset filter (--fingerprint-voices)
+# UTF-8 name whitelist with is_default invariant; decoupled from --fingerprint.
+
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -32,6 +32,7 @@
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDockHeight[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintGpu[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintFonts[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintVoices[];
+ 
+ COMPONENT_EXPORT(UNGOOGLED)
+ bool ParseFingerprintLocation(double* latitude,
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -74,6 +74,9 @@
+ // Comma-separated UTF-8 font family whitelist for CSS/Canvas font lookup.
+ const char kFingerprintFonts[] = "fingerprint-fonts";
+ 
++// Comma-separated UTF-8 voice name whitelist for speechSynthesis.getVoices().
++const char kFingerprintVoices[] = "fingerprint-voices";
++
+ bool ParseFingerprintLocation(double* latitude,
+                               double* longitude,
+                               double* accuracy) {
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3792,6 +3792,7 @@
+       switches::kFingerprintDockHeight,
+       switches::kFingerprintGpu,
+       switches::kFingerprintFonts,
++      switches::kFingerprintVoices,
+       switches::kForceDeviceScaleFactor,
+       switches::kForceDisplayColorProfile,
+       switches::kForceHighContrast,
+--- a/third_party/blink/renderer/modules/speech/speech_synthesis.cc
++++ b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+@@ -25,9 +25,15 @@
+ 
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis.h"
+ 
++#include <string>
+ #include <tuple>
++#include <unordered_set>
++#include <vector>
+ 
++#include "base/command_line.h"
++#include "base/strings/string_split.h"
+ #include "build/build_config.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -88,6 +94,38 @@
+ void SpeechSynthesis::OnSetVoiceList(
+     Vector<mojom::blink::SpeechSynthesisVoicePtr> mojom_voices) {
+   voice_list_.clear();
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (command_line->HasSwitch(switches::kFingerprintVoices)) {
++    const std::string raw =
++        command_line->GetSwitchValueUTF8(switches::kFingerprintVoices);
++    std::unordered_set<std::string> allowed;
++    for (const std::string& item : base::SplitString(
++             raw, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++      allowed.insert(item);
++    }
++    if (!allowed.empty()) {
++      Vector<mojom::blink::SpeechSynthesisVoicePtr> filtered;
++      bool has_default = false;
++      for (auto& mojom_voice : mojom_voices) {
++        if (allowed.count(mojom_voice->name.Utf8()) > 0) {
++          if (mojom_voice->is_default) {
++            has_default = true;
++          }
++          filtered.push_back(std::move(mojom_voice));
++        }
++      }
++      if (!filtered.empty() && !has_default) {
++        filtered[0]->is_default = true;
++      }
++      for (auto& mojom_voice : filtered) {
++        voice_list_.push_back(
++            MakeGarbageCollected<SpeechSynthesisVoice>(std::move(mojom_voice)));
++      }
++      VoicesDidChange();
++      return;
++    }
++  }
+   for (auto& mojom_voice : mojom_voices) {
+     voice_list_.push_back(
+         MakeGarbageCollected<SpeechSynthesisVoice>(std::move(mojom_voice)));

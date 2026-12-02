@@ -1,8 +1,8 @@
-# WP7 改动点清单：媒体设备（修订版 v2 — 仅处理授权之后）
+# WP7 改动点清单：媒体设备（已移出 v1 — 留档暂不开发）
 
-> 对应方案：`~/Documents/cc/zg-browser/docs/指纹内核开发方案.md`（WP7 — 优先级下调，仅影响授权后）
+> 对应方案：`~/Documents/cc/zg-browser/docs/指纹内核开发方案.md`（WP7）
 > 源码基准：Chromium `148.0.7778.215` + `fingerprint-chromium` 上游全部补丁链
-> 状态：已按规划方定案（启用伪装列表即屏蔽 `devicechange`）与独立复审意见重写定稿（含本机系统 Chrome 授权态真机实测与三轮独立审核通过），待规划方复审通过后再编写补丁
+> 状态：**规划方决定移出 v1，清单留档，不写补丁**（原因：① 仅伪装 `enumerateDevices()` 不够，已授权后的 `MediaStreamTrack.label` 与 `getSettings().deviceId` 仍为真实值，且用伪装 `deviceId` 调 `getUserMedia` 会失败，需在浏览器/渲染进程间做双向 ID 映射，改动面远超原估计；② 实测显示设备名随系统语言本地化如「默认 - MacBook Air麦克风」，英文名池对不上；③ 获客流程从不授予网站音视频权限，未授权态下 MacBook 宿主与 MacBook 画像设备列表本就一致）
 
 ---
 
