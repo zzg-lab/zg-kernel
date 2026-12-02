@@ -1,0 +1,227 @@
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -30,6 +30,7 @@
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceMemory[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMenubarHeight[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDockHeight[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintGpu[];
+ }
+ 
+ #endif  // THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -60,4 +60,7 @@
+ // Specify the macOS Dock height (px) subtracted from screen.availHeight.
+ const char kFingerprintDockHeight[] = "fingerprint-dock-height";
+ 
++// Explicitly select a WebGL GPU profile by name (e.g. apple-m2/apple-m4/apple-m5).
++const char kFingerprintGpu[] = "fingerprint-gpu";
++
+ }  // namespace switches
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3790,6 +3790,7 @@
+       switches::kFingerprintDeviceMemory,
+       switches::kFingerprintMenubarHeight,
+       switches::kFingerprintDockHeight,
++      switches::kFingerprintGpu,
+       switches::kForceDeviceScaleFactor,
+       switches::kForceDisplayColorProfile,
+       switches::kForceHighContrast,
+--- a/components/ungoogled/webgl_config_data.h
++++ b/components/ungoogled/webgl_config_data.h
+@@ -2047,8 +2047,139 @@
+     {kWin12_gl1_i32, kWin12_gl1_u32, {}, kWin12_gl1_f32, kWin12_gl1_farray, kWin12_gl1_iarray, kWin12_gl1_str, kWin12_gl1_prec, true},
+     {kWin12_gl2_i32, kWin12_gl2_u32, kWin12_gl2_i64, kWin12_gl2_f32, kWin12_gl2_farray, kWin12_gl2_iarray, kWin12_gl2_str, kWin12_gl2_prec, true}
+   }
++};
++
++// ---- macOS config #2 gl1 (ANGLE (Apple, ANGLE Metal Renderer: Apple M5, Unspecified Version)) ----
++inline constexpr WebGLI32Param kMac2_gl1_i32[] = {
++    {0x8B4D, 32},  // MAX_COMBINED_TEXTURE_IMAGE_UNITS
++    {0x851C, 16384},  // MAX_CUBE_MAP_TEXTURE_SIZE
++    {0x8DFD, 1024},  // MAX_FRAGMENT_UNIFORM_VECTORS
++    {0x84E8, 16384},  // MAX_RENDERBUFFER_SIZE
++    {0x8872, 16},  // MAX_TEXTURE_IMAGE_UNITS
++    {0x0D33, 16384},  // MAX_TEXTURE_SIZE
++    {0x8DFC, 30},  // MAX_VARYING_VECTORS
++    {0x8869, 16},  // MAX_VERTEX_ATTRIBS
++    {0x8B4C, 16},  // MAX_VERTEX_TEXTURE_IMAGE_UNITS
++    {0x8DFB, 1024},  // MAX_VERTEX_UNIFORM_VECTORS
++    {0x0D50, 4},  // SUBPIXEL_BITS
++    {0x8824, 8},  // MAX_DRAW_BUFFERS_WEBGL
++};
++inline constexpr WebGLU32Param kMac2_gl1_u32[] = {
++    {0x8CA4, 4294967295u},  // STENCIL_BACK_VALUE_MASK
++    {0x8CA5, 4294967295u},  // STENCIL_BACK_WRITEMASK
++    {0x0B93, 4294967295u},  // STENCIL_VALUE_MASK
++    {0x0B98, 4294967295u},  // STENCIL_WRITEMASK
++};
++inline constexpr WebGLF32Param kMac2_gl1_f32[] = {
++    {0x84FF, 16.0f},  // MAX_TEXTURE_MAX_ANISOTROPY_EXT
++};
++inline constexpr WebGLVec2Param kMac2_gl1_farray[] = {
++    {0x846E, 1, 1},  // ALIASED_LINE_WIDTH_RANGE
++    {0x846D, 1, 511},  // ALIASED_POINT_SIZE_RANGE
++};
++inline constexpr WebGLVec2Param kMac2_gl1_iarray[] = {
++    {0x0D3A, 16384, 16384},  // MAX_VIEWPORT_DIMS
++};
++inline constexpr WebGLStrParam kMac2_gl1_str[] = {
++    {0x1F01, "WebKit WebGL"},  // RENDERER
++    {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
++    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
++    {0x9245, "Google Inc. (Apple)"},  // UNMASKED_VENDOR_WEBGL
++    {0x9246, "ANGLE (Apple, ANGLE Metal Renderer: Apple M5, Unspecified Version)"},  // UNMASKED_RENDERER_WEBGL
+ };
++inline constexpr WebGLPrecParam kMac2_gl1_prec[] = {
++    {0x8B31, 0x8DF0, 127, 127, 23},  // VERTEX_SHADER.LOW_FLOAT
++    {0x8B31, 0x8DF1, 127, 127, 23},  // VERTEX_SHADER.MEDIUM_FLOAT
++    {0x8B31, 0x8DF2, 127, 127, 23},  // VERTEX_SHADER.HIGH_FLOAT
++    {0x8B31, 0x8DF5, 31, 30, 0},  // VERTEX_SHADER.HIGH_INT
++    {0x8B30, 0x8DF0, 127, 127, 23},  // FRAGMENT_SHADER.LOW_FLOAT
++    {0x8B30, 0x8DF1, 127, 127, 23},  // FRAGMENT_SHADER.MEDIUM_FLOAT
++    {0x8B30, 0x8DF2, 127, 127, 23},  // FRAGMENT_SHADER.HIGH_FLOAT
++    {0x8B30, 0x8DF5, 31, 30, 0},  // FRAGMENT_SHADER.HIGH_INT
++};
+ 
++// ---- macOS config #2 gl2 (ANGLE (Apple, ANGLE Metal Renderer: Apple M5, Unspecified Version)) ----
++inline constexpr WebGLI32Param kMac2_gl2_i32[] = {
++    {0x8073, 2048},  // MAX_3D_TEXTURE_SIZE
++    {0x88FF, 2048},  // MAX_ARRAY_TEXTURE_LAYERS
++    {0x8CDF, 8},  // MAX_COLOR_ATTACHMENTS
++    {0x8B4D, 32},  // MAX_COMBINED_TEXTURE_IMAGE_UNITS
++    {0x8A2E, 32},  // MAX_COMBINED_UNIFORM_BLOCKS
++    {0x851C, 16384},  // MAX_CUBE_MAP_TEXTURE_SIZE
++    {0x8824, 8},  // MAX_DRAW_BUFFERS
++    {0x80E9, 2147483647},  // MAX_ELEMENTS_INDICES
++    {0x80E8, 2147483647},  // MAX_ELEMENTS_VERTICES
++    {0x9125, 120},  // MAX_FRAGMENT_INPUT_COMPONENTS
++    {0x8A2D, 16},  // MAX_FRAGMENT_UNIFORM_BLOCKS
++    {0x8B49, 4096},  // MAX_FRAGMENT_UNIFORM_COMPONENTS
++    {0x8DFD, 1024},  // MAX_FRAGMENT_UNIFORM_VECTORS
++    {0x8905, 7},  // MAX_PROGRAM_TEXEL_OFFSET
++    {0x84E8, 16384},  // MAX_RENDERBUFFER_SIZE
++    {0x8D57, 8},  // MAX_SAMPLES
++    {0x8872, 16},  // MAX_TEXTURE_IMAGE_UNITS
++    {0x0D33, 16384},  // MAX_TEXTURE_SIZE
++    {0x8C8A, 128},  // MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS
++    {0x8C8B, 4},  // MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS
++    {0x8C80, 4},  // MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS
++    {0x8A2F, 32},  // MAX_UNIFORM_BUFFER_BINDINGS
++    {0x8B4B, 120},  // MAX_VARYING_COMPONENTS
++    {0x8DFC, 30},  // MAX_VARYING_VECTORS
++    {0x8869, 16},  // MAX_VERTEX_ATTRIBS
++    {0x9122, 120},  // MAX_VERTEX_OUTPUT_COMPONENTS
++    {0x8B4C, 16},  // MAX_VERTEX_TEXTURE_IMAGE_UNITS
++    {0x8A2B, 16},  // MAX_VERTEX_UNIFORM_BLOCKS
++    {0x8B4A, 4096},  // MAX_VERTEX_UNIFORM_COMPONENTS
++    {0x8DFB, 1024},  // MAX_VERTEX_UNIFORM_VECTORS
++    {0x0D50, 4},  // SUBPIXEL_BITS
++};
++inline constexpr WebGLU32Param kMac2_gl2_u32[] = {
++    {0x8B8B, 4352u},  // FRAGMENT_SHADER_DERIVATIVE_HINT
++    {0x8CA4, 4294967295u},  // STENCIL_BACK_VALUE_MASK
++    {0x8CA5, 4294967295u},  // STENCIL_BACK_WRITEMASK
++    {0x0B93, 4294967295u},  // STENCIL_VALUE_MASK
++    {0x0B98, 4294967295u},  // STENCIL_WRITEMASK
++};
++inline constexpr WebGLI64Param kMac2_gl2_i64[] = {
++    {0x9247, INT64_C(0)},  // MAX_CLIENT_WAIT_TIMEOUT_WEBGL
++    {0x8A33, INT64_C(69632)},  // MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS
++    {0x8A31, INT64_C(69632)},  // MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS
++    {0x8D6B, INT64_C(4294967294)},  // MAX_ELEMENT_INDEX
++    {0x9111, INT64_C(0)},  // MAX_SERVER_WAIT_TIMEOUT
++    {0x8A30, INT64_C(16384)},  // MAX_UNIFORM_BLOCK_SIZE
++};
++inline constexpr WebGLF32Param kMac2_gl2_f32[] = {
++    {0x84FD, 15.0f},  // MAX_TEXTURE_LOD_BIAS
++    {0x84FF, 16.0f},  // MAX_TEXTURE_MAX_ANISOTROPY_EXT
++};
++inline constexpr WebGLVec2Param kMac2_gl2_farray[] = {
++    {0x846E, 1, 1},  // ALIASED_LINE_WIDTH_RANGE
++    {0x846D, 1, 511},  // ALIASED_POINT_SIZE_RANGE
++};
++inline constexpr WebGLVec2Param kMac2_gl2_iarray[] = {
++    {0x0D3A, 16384, 16384},  // MAX_VIEWPORT_DIMS
++};
++inline constexpr WebGLStrParam kMac2_gl2_str[] = {
++    {0x1F01, "WebKit WebGL"},  // RENDERER
++    {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
++    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
++    {0x9245, "Google Inc. (Apple)"},  // UNMASKED_VENDOR_WEBGL
++    {0x9246, "ANGLE (Apple, ANGLE Metal Renderer: Apple M5, Unspecified Version)"},  // UNMASKED_RENDERER_WEBGL
++};
++inline constexpr WebGLPrecParam kMac2_gl2_prec[] = {
++    {0x8B31, 0x8DF0, 127, 127, 23},  // VERTEX_SHADER.LOW_FLOAT
++    {0x8B31, 0x8DF1, 127, 127, 23},  // VERTEX_SHADER.MEDIUM_FLOAT
++    {0x8B31, 0x8DF2, 127, 127, 23},  // VERTEX_SHADER.HIGH_FLOAT
++    {0x8B31, 0x8DF5, 31, 30, 0},  // VERTEX_SHADER.HIGH_INT
++    {0x8B30, 0x8DF0, 127, 127, 23},  // FRAGMENT_SHADER.LOW_FLOAT
++    {0x8B30, 0x8DF1, 127, 127, 23},  // FRAGMENT_SHADER.MEDIUM_FLOAT
++    {0x8B30, 0x8DF2, 127, 127, 23},  // FRAGMENT_SHADER.HIGH_FLOAT
++    {0x8B30, 0x8DF5, 31, 30, 0},  // FRAGMENT_SHADER.HIGH_INT
++};
++
++// Seed-selected macOS configs MUST stay [M4, M2] (len=2) so existing seeds
++// keep their original GPU when --fingerprint-gpu is not passed.
+ inline constexpr WebGLConfig kMacOSWebGLConfigs[] = {
+   // [0] ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)
+   {
+@@ -2062,6 +2193,24 @@
+   }
+ };
+ 
++// zg (WP3): Named-only macOS configs (collected from Chromium 148 on Apple M5).
++// Not part of the seed pool; only selectable via --fingerprint-gpu=<name>.
++inline constexpr WebGLConfig kMacOSAppleM5WebGLConfig = {
++  {kMac2_gl1_i32, kMac2_gl1_u32, {}, kMac2_gl1_f32, kMac2_gl1_farray, kMac2_gl1_iarray, kMac2_gl1_str, kMac2_gl1_prec, true},
++  {kMac2_gl2_i32, kMac2_gl2_u32, kMac2_gl2_i64, kMac2_gl2_f32, kMac2_gl2_farray, kMac2_gl2_iarray, kMac2_gl2_str, kMac2_gl2_prec, true}
++};
++
++struct NamedWebGLConfig {
++  const char* name;
++  const WebGLConfig* config;
++};
++
++inline constexpr NamedWebGLConfig kMacOSNamedWebGLConfigs[] = {
++  {"apple-m4", &kMacOSWebGLConfigs[0]},
++  {"apple-m2", &kMacOSWebGLConfigs[1]},
++  {"apple-m5", &kMacOSAppleM5WebGLConfig},
++};
++
+ }  // namespace fingerprint
+ }  // namespace ungoogled
+ 
+--- a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
+@@ -19,6 +19,7 @@
+ 
+ namespace {
+ 
++using ungoogled::fingerprint::kMacOSNamedWebGLConfigs;
+ using ungoogled::fingerprint::kMacOSWebGLConfigs;
+ using ungoogled::fingerprint::kWindowsWebGLConfigs;
+ using ungoogled::fingerprint::WebGLConfig;
+@@ -55,6 +56,19 @@
+     return nullptr;
+   }
+ 
++  // zg (WP3): explicit --fingerprint-gpu=<name> wins over seed selection
++  // without altering the seed (Canvas/Audio/Rects remain unchanged).
++  if (platform == "macos" &&
++      command_line->HasSwitch(switches::kFingerprintGpu)) {
++    std::string gpu_name = base::ToLowerASCII(
++        command_line->GetSwitchValueASCII(switches::kFingerprintGpu));
++    for (const auto& entry : kMacOSNamedWebGLConfigs) {
++      if (gpu_name == entry.name) {
++        return entry.config;
++      }
++    }
++  }
++
+   uint64_t seed = 0;
+   base::StringToUint64(
+       command_line->GetSwitchValueASCII(switches::kFingerprint), &seed);
