@@ -17,3 +17,4 @@ zg/device-memory-switch.patch
 zg/uach-macos-version-fix.patch
 zg/screen-spoof.patch
 zg/gpu-select-and-m5.patch
+zg/zg-control-m1.patch

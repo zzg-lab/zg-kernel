@@ -1,0 +1,2558 @@
+description: Private Browser Process Unix Domain Socket control channel (zg-control M1)
+author: zg-kernel
+
+Adds an authenticated, zero-CDP, zero-renderer-global Unix Domain Socket
+JSON-RPC 2.0 control channel (--zg-control-socket=<path>, token via
+ZG_CONTROL_TOKEN env var) with:
+- Isolated per-process in-memory clipboard (ui::ClipboardNonBacked)
+- OOPIF-aware native mouse/wheel routing via RenderWidgetHostInputEventRouter
+- Native keyboard + edit_commands + IME commit text injection
+- Persistent offscreen visibility + focus lock (SetZgFocusLocked)
+- Zero-OS-dialog one-shot file chooser interception (Browser::RunFileChooser)
+- ISOLATED_WORLD_ID_CHROME_INTERNAL DOM queryRect/queryAll/getText/getAttr
+- Tab/navigation/cookie/captureFrame/profile flush/graceful shutdown APIs
+
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -31,6 +31,7 @@
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMenubarHeight[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDockHeight[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintGpu[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kZgControlSocket[];
+ }
+ 
+ #endif  // THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -63,4 +63,8 @@
+ // Explicitly select a WebGL GPU profile by name (e.g. apple-m2/apple-m4/apple-m5).
+ const char kFingerprintGpu[] = "fingerprint-gpu";
+ 
++// Unix Domain Socket path for the private Browser Process control channel (zg-control).
++// Auth token MUST be passed via ZG_CONTROL_TOKEN env var, never on the command line.
++const char kZgControlSocket[] = "zg-control-socket";
++
+ }  // namespace switches
+diff --git a/ui/base/clipboard/clipboard_non_backed.h b/ui/base/clipboard/clipboard_non_backed.h
+--- a/ui/base/clipboard/clipboard_non_backed.h
++++ b/ui/base/clipboard/clipboard_non_backed.h
+@@ -39,6 +39,11 @@
+   // the current thread is in fact an instance of ClipboardNonBacked.
+   static ClipboardNonBacked* GetForCurrentThread();
+ 
++  // Factory for isolated per-process in-memory clipboard (zg-control).
++  static std::unique_ptr<ClipboardNonBacked> CreateForZgControl() {
++    return std::unique_ptr<ClipboardNonBacked>(new ClipboardNonBacked());
++  }
++
+   ClipboardNonBacked(const ClipboardNonBacked&) = delete;
+   ClipboardNonBacked& operator=(const ClipboardNonBacked&) = delete;
+ 
+diff --git a/content/public/browser/web_contents.h b/content/public/browser/web_contents.h
+--- a/content/public/browser/web_contents.h
++++ b/content/public/browser/web_contents.h
+@@ -71,11 +71,17 @@
+ class FilePath;
+ }  // namespace base
+ 
++namespace input {
++struct NativeWebKeyboardEvent;
++}  // namespace input
++
+ namespace blink {
+ namespace web_pref {
+ struct WebPreferences;
+ }
+ class WebInputEvent;
++class WebMouseEvent;
++class WebMouseWheelEvent;
+ struct Impression;
+ struct UserAgentOverride;
+ struct RendererPreferences;
+@@ -1125,6 +1131,15 @@
+   virtual void ScrollToTopOfDocument() = 0;
+   virtual void ScrollToBottomOfDocument() = 0;
+ 
++  // Private Browser Process control helpers (zg-control).
++  virtual void ZgRouteMouseEvent(const blink::WebMouseEvent& event) {}
++  virtual void ZgRouteMouseWheelEvent(const blink::WebMouseWheelEvent& event) {}
++  virtual void ZgForwardKeyboardEventWithCommands(
++      const input::NativeWebKeyboardEvent& event,
++      const std::vector<std::pair<std::string, std::string>>& edit_commands) {}
++  virtual void ZgImeCommitText(const std::u16string& text) {}
++  virtual void ZgSetFocusLocked(bool locked) {}
++
+   // Adjust the selection starting and ending points in the focused frame by
+   // the given amounts. A negative amount moves the selection towards the
+   // beginning of the document, a positive amount moves the selection towards
+diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
+--- a/content/browser/web_contents/web_contents_impl.h
++++ b/content/browser/web_contents/web_contents_impl.h
+@@ -528,6 +528,14 @@
+   void CollapseSelection() override;
+   void ScrollToTopOfDocument() override;
+   void ScrollToBottomOfDocument() override;
++  void ZgRouteMouseEvent(const blink::WebMouseEvent& event) override;
++  void ZgRouteMouseWheelEvent(const blink::WebMouseWheelEvent& event) override;
++  void ZgForwardKeyboardEventWithCommands(
++      const input::NativeWebKeyboardEvent& event,
++      const std::vector<std::pair<std::string, std::string>>& edit_commands)
++      override;
++  void ZgImeCommitText(const std::u16string& text) override;
++  void ZgSetFocusLocked(bool locked) override;
+   void Replace(const std::u16string& word) override;
+   void ReplaceMisspelling(const std::u16string& word) override;
+   void NotifyContextMenuClosed(
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -209,7 +209,13 @@
+ #include "third_party/blink/public/mojom/frame/frame.mojom.h"
+ #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
+ #include "third_party/blink/public/mojom/image_downloader/image_downloader.mojom.h"
++#include "third_party/blink/public/common/input/web_mouse_event.h"
++#include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
+ #include "third_party/blink/public/mojom/input/input_handler.mojom-shared.h"
++#include "third_party/blink/public/mojom/input/input_handler.mojom.h"
++#include "ui/base/ime/ime_text_span.h"
++#include "ui/gfx/range/range.h"
++#include "ui/latency/latency_info.h"
+ #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+ #include "third_party/blink/public/mojom/page/draggable_region.mojom.h"
+ #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
+@@ -6751,6 +6757,79 @@
+   ExecuteEditCommand("ScrollToEndOfDocument", std::nullopt);
+ }
+ 
++void WebContentsImpl::ZgRouteMouseEvent(const blink::WebMouseEvent& event) {
++  auto* router = GetInputEventRouter();
++  auto* root_view =
++      static_cast<RenderWidgetHostViewBase*>(GetTopLevelRenderWidgetHostView());
++  if (!router || !root_view) {
++    return;
++  }
++  blink::WebMouseEvent mutable_event = event;
++  router->RouteMouseEvent(root_view, &mutable_event, ui::LatencyInfo());
++}
++
++void WebContentsImpl::ZgRouteMouseWheelEvent(
++    const blink::WebMouseWheelEvent& event) {
++  auto* router = GetInputEventRouter();
++  auto* root_view =
++      static_cast<RenderWidgetHostViewBase*>(GetTopLevelRenderWidgetHostView());
++  if (!router || !root_view) {
++    return;
++  }
++  blink::WebMouseWheelEvent mutable_event = event;
++  router->RouteMouseWheelEvent(root_view, &mutable_event, ui::LatencyInfo());
++}
++
++void WebContentsImpl::ZgForwardKeyboardEventWithCommands(
++    const input::NativeWebKeyboardEvent& event,
++    const std::vector<std::pair<std::string, std::string>>& edit_commands) {
++  RenderWidgetHostImpl* main_rwh = GetPrimaryMainFrame()->GetRenderWidgetHost();
++  RenderWidgetHostImpl* target =
++      main_rwh ? GetFocusedRenderWidgetHost(main_rwh) : nullptr;
++  if (!target) {
++    target = main_rwh;
++  }
++  if (!target) {
++    return;
++  }
++  std::vector<blink::mojom::EditCommandPtr> mojo_cmds;
++  mojo_cmds.reserve(edit_commands.size());
++  for (const auto& cmd : edit_commands) {
++    mojo_cmds.push_back(blink::mojom::EditCommand::New(cmd.first, cmd.second));
++  }
++  target->ForwardKeyboardEventWithCommands(event, ui::LatencyInfo(),
++                                           std::move(mojo_cmds));
++}
++
++void WebContentsImpl::ZgImeCommitText(const std::u16string& text) {
++  RenderWidgetHostImpl* main_rwh = GetPrimaryMainFrame()->GetRenderWidgetHost();
++  RenderWidgetHostImpl* target =
++      main_rwh ? GetFocusedRenderWidgetHost(main_rwh) : nullptr;
++  if (!target) {
++    target = main_rwh;
++  }
++  if (!target) {
++    return;
++  }
++  target->ImeCommitText(text, std::vector<ui::ImeTextSpan>(),
++                        gfx::Range::InvalidRange(), 0);
++}
++
++void WebContentsImpl::ZgSetFocusLocked(bool locked) {
++  RenderWidgetHostImpl* main_rwh = GetPrimaryMainFrame()->GetRenderWidgetHost();
++  if (main_rwh) {
++    main_rwh->SetZgFocusLocked(locked);
++  }
++  if (RenderWidgetHostImpl* focused =
++          main_rwh ? GetFocusedRenderWidgetHost(main_rwh) : nullptr;
++      focused && focused != main_rwh) {
++    focused->SetZgFocusLocked(locked);
++  }
++  if (locked) {
++    SetAsFocusedWebContentsIfNecessary();
++  }
++}
++
+ void WebContentsImpl::Replace(const std::u16string& word) {
+   OPTIONAL_TRACE_EVENT0("content", "WebContentsImpl::Replace");
+   auto* input_handler = GetFocusedFrameWidgetInputHandler();
+diff --git a/content/browser/renderer_host/render_widget_host_impl.h b/content/browser/renderer_host/render_widget_host_impl.h
+--- a/content/browser/renderer_host/render_widget_host_impl.h
++++ b/content/browser/renderer_host/render_widget_host_impl.h
+@@ -243,6 +243,7 @@
+   void NotifyTextDirection() override;
+   void Focus() override;
+   void Blur() override;
++  void SetZgFocusLocked(bool locked);
+   void FlushForTesting() override;
+   void SetActive(bool active) override;
+   void ForwardMouseEvent(const blink::WebMouseEvent& mouse_event) override;
+@@ -1518,6 +1519,7 @@
+   // Indicates whether what the last focus active state that was sent to the
+   // renderer.
+   bool is_active_ = false;
++  bool zg_focus_locked_ = false;
+ 
+   // This value indicates how long to wait for a new compositor frame from a
+   // renderer process before clearing any previously displayed content.
+diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -1365,6 +1365,9 @@
+ }
+ 
+ void RenderWidgetHostImpl::Blur() {
++  if (zg_focus_locked_) {
++    return;
++  }
+   // TODO(crbug.com/40505391): This sends it to the main frame RenderWidgetHost
+   // should it be going to the local root instead?
+   RenderWidgetHostImpl* focused_widget =
+@@ -1374,6 +1377,14 @@
+     focused_widget = this;
+   }
+   focused_widget->SetPageFocus(false);
++}
++
++void RenderWidgetHostImpl::SetZgFocusLocked(bool locked) {
++  zg_focus_locked_ = locked;
++  if (locked) {
++    SetActive(true);
++    Focus();
++  }
+ }
+ 
+ void RenderWidgetHostImpl::FlushForTesting() {
+@@ -1443,6 +1454,9 @@
+ }
+ 
+ void RenderWidgetHostImpl::SetActive(bool active) {
++  if (!active && zg_focus_locked_) {
++    return;
++  }
+   is_active_ = active;
+   if (blink_frame_widget_) {
+     blink_frame_widget_->SetActive(active);
+diff --git a/chrome/browser/ui/browser.cc b/chrome/browser/ui/browser.cc
+--- a/chrome/browser/ui/browser.cc
++++ b/chrome/browser/ui/browser.cc
+@@ -60,6 +60,9 @@
+ #include "chrome/browser/extensions/extension_util.h"
+ #include "chrome/browser/extensions/tab_helper.h"
+ #include "chrome/browser/file_select_helper.h"
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#include "chrome/browser/zg_control/zg_control_dispatcher.h"
++#endif
+ #include "chrome/browser/first_run/first_run.h"
+ #include "chrome/browser/glic/public/glic_enabling.h"
+ #include "chrome/browser/glic/public/glic_keyed_service.h"
+@@ -2526,6 +2529,13 @@
+     content::RenderFrameHost* render_frame_host,
+     scoped_refptr<content::FileSelectListener> listener,
+     const blink::mojom::FileChooserParams& params) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  if (zg_control::TryConsumeArmedFileChooser(
++          content::WebContents::FromRenderFrameHost(render_frame_host),
++          listener, params)) {
++    return;
++  }
++#endif
+   FileSelectHelper::RunFileChooser(render_frame_host, std::move(listener),
+                                    params);
+ }
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -35,6 +35,9 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/browser_process_impl.h"
+ #include "chrome/browser/chrome_browser_main_extra_parts.h"
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#include "chrome/browser/zg_control/zg_control_server.h"
++#endif
+ #include "chrome/browser/component_updater/registration.h"
+ #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
+ #include "chrome/browser/enterprise/chrome_browser_main_extra_parts_enterprise.h"
+@@ -1648,6 +1651,10 @@
+ 
+   browser_process_->browser_policy_connector()->OnBrowserStarted();
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  zg_control::ZgControlServer::GetInstance()->StartIfConfigured();
++#endif
++
+ #if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
+   // Allow ProcessSingleton to process messages.
+   // This is done here instead of just relying on the main message loop's start
+@@ -2133,6 +2140,10 @@
+   // Start watching hangs up to the end of the process.
+   StartWatchingForProcessShutdownHangs();
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  zg_control::ZgControlServer::GetInstance()->Shutdown();
++#endif
++
+   // Two different types of hang detection cannot attempt to upload crashes at
+   // the same time or they would interfere with each other. Do not start the
+   // ShutdownWatcher if the HangWatcher is already collecting crash.
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -6048,6 +6048,19 @@
+     }
+   }
+ 
++  if (is_mac || is_linux) {
++    sources += [
++      "zg_control/zg_control_dispatcher.cc",
++      "zg_control/zg_control_dispatcher.h",
++      "zg_control/zg_control_server.cc",
++      "zg_control/zg_control_server.h",
++    ]
++    deps += [
++      "//ui/events:dom_keycode_converter",
++      "//ui/gfx/codec",
++    ]
++  }
++
+   if (is_mac) {
+     sources += [
+       "accessibility/caption_settings_dialog.h",
+diff --git a/chrome/browser/zg_control/zg_control_server.h b/chrome/browser/zg_control/zg_control_server.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/zg_control/zg_control_server.h
+@@ -0,0 +1,94 @@
++// Copyright 2026 zg-kernel Authors.
++// Private Browser Process Unix Domain Socket JSON-RPC 2.0 control server.
++
++#ifndef CHROME_BROWSER_ZG_CONTROL_ZG_CONTROL_SERVER_H_
++#define CHROME_BROWSER_ZG_CONTROL_ZG_CONTROL_SERVER_H_
++
++#include <atomic>
++#include <cstdint>
++#include <map>
++#include <memory>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/functional/callback.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++#include "base/threading/thread.h"
++#include "base/values.h"
++
++namespace zg_control {
++
++class ZgControlServer {
++ public:
++  using ReplyCallback =
++      base::OnceCallback<void(std::optional<base::DictValue> result,
++                              int error_code,
++                              std::string error_message)>;
++
++  static ZgControlServer* GetInstance();
++
++  ZgControlServer(const ZgControlServer&) = delete;
++  ZgControlServer& operator=(const ZgControlServer&) = delete;
++
++  // Starts the UDS listener if --zg-control-socket is specified and
++  // ZG_CONTROL_TOKEN is present in the environment. Also installs an isolated
++  // per-process in-memory clipboard (ui::ClipboardNonBacked).
++  void StartIfConfigured();
++
++  // Stops the listener thread and unlinks the Unix Domain Socket file.
++  void Shutdown();
++
++  bool IsRunning() const { return running_.load(); }
++  const std::string& auth_token() const { return auth_token_; }
++
++  // Pushes a JSON-RPC 2.0 notification to all authenticated clients.
++  void BroadcastNotification(const std::string& method,
++                             base::DictValue params);
++
++  // Sends a JSON-RPC response back to a specific client connection.
++  void SendReply(uint64_t conn_id,
++                 base::Value id,
++                 std::optional<base::DictValue> result,
++                 int error_code,
++                 const std::string& error_message,
++                 bool close_after = false);
++
++ private:
++  friend class base::NoDestructor<ZgControlServer>;
++
++  struct Connection {
++    int fd = -1;
++    bool authenticated = false;
++    bool close_after_write = false;
++    std::string read_buf;
++    std::string write_buf;
++  };
++
++  ZgControlServer();
++  ~ZgControlServer();
++
++  void IoLoop();
++  void WakeIoThread();
++
++  std::atomic<bool> running_{false};
++  std::string socket_path_;
++  std::string auth_token_;
++
++  int listen_fd_ = -1;
++  int wake_pipe_[2] = {-1, -1};
++  std::unique_ptr<base::Thread> io_thread_;
++
++  base::Lock pending_lock_;
++  struct OutboundMsg {
++    uint64_t conn_id = 0;  // 0 means broadcast to all authenticated clients.
++    std::string payload;
++    bool close_after = false;
++  };
++  std::vector<OutboundMsg> pending_writes_;
++};
++
++}  // namespace zg_control
++
++#endif  // CHROME_BROWSER_ZG_CONTROL_ZG_CONTROL_SERVER_H_
+diff --git a/chrome/browser/zg_control/zg_control_server.cc b/chrome/browser/zg_control/zg_control_server.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/zg_control/zg_control_server.cc
+@@ -0,0 +1,470 @@
++// Copyright 2026 zg-kernel Authors.
++// Private Browser Process Unix Domain Socket JSON-RPC 2.0 control server.
++
++#include "chrome/browser/zg_control/zg_control_server.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#include <cstdlib>
++#include <cstring>
++#include <utility>
++
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/logging.h"
++#include "chrome/browser/zg_control/zg_control_dispatcher.h"
++#include "components/ungoogled/ungoogled_switches.h"
++#include "content/public/browser/browser_task_traits.h"
++#include "content/public/browser/browser_thread.h"
++#include "ui/base/clipboard/clipboard.h"
++#include "ui/base/clipboard/clipboard_non_backed.h"
++
++namespace zg_control {
++
++namespace {
++
++constexpr int kErrParseError = -32700;
++constexpr int kErrInvalidRequest = -32600;
++constexpr int kErrAuthFailed = -32001;
++constexpr size_t kMaxLineBytes = 32 * 1024 * 1024;  // 32 MB cap
++
++bool SetNonBlocking(int fd) {
++  int flags = fcntl(fd, F_GETFL, 0);
++  if (flags < 0) {
++    return false;
++  }
++  return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
++}
++
++std::string SerializeJsonLine(const base::DictValue& obj) {
++  std::string out;
++  base::JSONWriter::Write(obj, &out);
++  out.push_back('\n');
++  return out;
++}
++
++base::DictValue MakeErrorResponse(base::Value id,
++                                    int code,
++                                    const std::string& message) {
++  base::DictValue err;
++  err.Set("code", code);
++  err.Set("message", message);
++  base::DictValue resp;
++  resp.Set("jsonrpc", "2.0");
++  resp.Set("id", std::move(id));
++  resp.Set("error", std::move(err));
++  return resp;
++}
++
++base::DictValue MakeResultResponse(base::Value id, base::DictValue result) {
++  base::DictValue resp;
++  resp.Set("jsonrpc", "2.0");
++  resp.Set("id", std::move(id));
++  resp.Set("result", std::move(result));
++  return resp;
++}
++
++}  // namespace
++
++// static
++ZgControlServer* ZgControlServer::GetInstance() {
++  static base::NoDestructor<ZgControlServer> instance;
++  return instance.get();
++}
++
++ZgControlServer::ZgControlServer() = default;
++ZgControlServer::~ZgControlServer() = default;
++
++void ZgControlServer::StartIfConfigured() {
++  if (running_.load()) {
++    return;
++  }
++  const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
++  if (!cmd || !cmd->HasSwitch(switches::kZgControlSocket)) {
++    return;
++  }
++  socket_path_ = cmd->GetSwitchValueUTF8(switches::kZgControlSocket);
++  if (socket_path_.empty()) {
++    return;
++  }
++  const char* env_token = std::getenv("ZG_CONTROL_TOKEN");
++  if (!env_token || env_token[0] == '\0') {
++    LOG(ERROR) << "zg-control: ZG_CONTROL_TOKEN env var is missing; refusing "
++                  "to start control socket.";
++    return;
++  }
++  auth_token_ = env_token;
++
++  struct sockaddr_un addr {};
++  if (socket_path_.size() >= sizeof(addr.sun_path)) {
++    LOG(ERROR) << "zg-control: socket path too long: " << socket_path_;
++    return;
++  }
++
++  listen_fd_ = socket(AF_UNIX, SOCK_STREAM, 0);
++  if (listen_fd_ < 0) {
++    PLOG(ERROR) << "zg-control: socket() failed";
++    return;
++  }
++  unlink(socket_path_.c_str());
++
++  addr.sun_family = AF_UNIX;
++  std::memcpy(addr.sun_path, socket_path_.data(), socket_path_.size());
++  if (bind(listen_fd_, reinterpret_cast<struct sockaddr*>(&addr),
++           sizeof(addr)) < 0) {
++    PLOG(ERROR) << "zg-control: bind() failed for " << socket_path_;
++    close(listen_fd_);
++    listen_fd_ = -1;
++    return;
++  }
++  chmod(socket_path_.c_str(), 0600);
++  if (listen(listen_fd_, 16) < 0) {
++    PLOG(ERROR) << "zg-control: listen() failed";
++    close(listen_fd_);
++    listen_fd_ = -1;
++    unlink(socket_path_.c_str());
++    return;
++  }
++  SetNonBlocking(listen_fd_);
++
++  if (pipe(wake_pipe_) != 0) {
++    PLOG(ERROR) << "zg-control: pipe() failed";
++    close(listen_fd_);
++    listen_fd_ = -1;
++    unlink(socket_path_.c_str());
++    return;
++  }
++  SetNonBlocking(wake_pipe_[0]);
++  SetNonBlocking(wake_pipe_[1]);
++
++  // Isolate clipboard completely in-process (never touches OS NSPasteboard).
++  ui::Clipboard::SetClipboardForCurrentThread(
++      ui::ClipboardNonBacked::CreateForZgControl());
++
++  running_.store(true);
++  io_thread_ = std::make_unique<base::Thread>("ZgControlIO");
++  base::Thread::Options opts;
++  opts.message_pump_type = base::MessagePumpType::DEFAULT;
++  io_thread_->StartWithOptions(std::move(opts));
++  io_thread_->task_runner()->PostTask(
++      FROM_HERE, base::BindOnce(&ZgControlServer::IoLoop,
++                                base::Unretained(this)));
++  LOG(INFO) << "zg-control: listening on UDS " << socket_path_;
++}
++
++void ZgControlServer::Shutdown() {
++  if (!running_.exchange(false)) {
++    return;
++  }
++  WakeIoThread();
++  if (io_thread_) {
++    io_thread_->Stop();
++    io_thread_.reset();
++  }
++  if (listen_fd_ >= 0) {
++    close(listen_fd_);
++    listen_fd_ = -1;
++  }
++  if (wake_pipe_[0] >= 0) {
++    close(wake_pipe_[0]);
++    wake_pipe_[0] = -1;
++  }
++  if (wake_pipe_[1] >= 0) {
++    close(wake_pipe_[1]);
++    wake_pipe_[1] = -1;
++  }
++  if (!socket_path_.empty()) {
++    unlink(socket_path_.c_str());
++  }
++}
++
++void ZgControlServer::WakeIoThread() {
++  if (wake_pipe_[1] >= 0) {
++    char b = 'w';
++    ssize_t ignored = write(wake_pipe_[1], &b, 1);
++    (void)ignored;
++  }
++}
++
++void ZgControlServer::BroadcastNotification(const std::string& method,
++                                            base::DictValue params) {
++  if (!running_.load()) {
++    return;
++  }
++  base::DictValue notif;
++  notif.Set("jsonrpc", "2.0");
++  notif.Set("method", method);
++  notif.Set("params", std::move(params));
++  std::string line = SerializeJsonLine(notif);
++  {
++    base::AutoLock lock(pending_lock_);
++    pending_writes_.push_back({0, std::move(line), false});
++  }
++  WakeIoThread();
++}
++
++void ZgControlServer::SendReply(uint64_t conn_id,
++                                base::Value id,
++                                std::optional<base::DictValue> result,
++                                int error_code,
++                                const std::string& error_message,
++                                bool close_after) {
++  if (!running_.load()) {
++    return;
++  }
++  base::DictValue resp =
++      result.has_value()
++          ? MakeResultResponse(std::move(id), std::move(*result))
++          : MakeErrorResponse(std::move(id), error_code, error_message);
++  std::string line = SerializeJsonLine(resp);
++  {
++    base::AutoLock lock(pending_lock_);
++    pending_writes_.push_back({conn_id, std::move(line), close_after});
++  }
++  WakeIoThread();
++}
++
++void ZgControlServer::IoLoop() {
++  std::map<uint64_t, Connection> conns;
++  uint64_t next_conn_id = 1;
++
++  while (running_.load()) {
++    // Drain outbound write queue into per-connection buffers.
++    {
++      std::vector<OutboundMsg> drained;
++      {
++        base::AutoLock lock(pending_lock_);
++        drained.swap(pending_writes_);
++      }
++      for (auto& msg : drained) {
++        if (msg.conn_id == 0) {
++          for (auto& [cid, c] : conns) {
++            if (c.authenticated) {
++              c.write_buf.append(msg.payload);
++            }
++          }
++        } else {
++          auto it = conns.find(msg.conn_id);
++          if (it != conns.end()) {
++            it->second.write_buf.append(msg.payload);
++            if (msg.close_after) {
++              it->second.close_after_write = true;
++            }
++          }
++        }
++      }
++    }
++
++    std::vector<struct pollfd> fds;
++    std::vector<uint64_t> fd_conn_ids;
++    fds.push_back({wake_pipe_[0], POLLIN, 0});
++    fd_conn_ids.push_back(0);
++    fds.push_back({listen_fd_, POLLIN, 0});
++    fd_conn_ids.push_back(0);
++
++    for (const auto& [cid, c] : conns) {
++      short ev = POLLIN;
++      if (!c.write_buf.empty()) {
++        ev |= POLLOUT;
++      }
++      fds.push_back({c.fd, ev, 0});
++      fd_conn_ids.push_back(cid);
++    }
++
++    int rc = poll(fds.data(), fds.size(), 500);
++    if (rc < 0) {
++      if (errno == EINTR) {
++        continue;
++      }
++      break;
++    }
++    if (!running_.load()) {
++      break;
++    }
++
++    // Drain wake pipe.
++    if (fds[0].revents & POLLIN) {
++      char buf[64];
++      while (read(wake_pipe_[0], buf, sizeof(buf)) > 0) {
++      }
++    }
++
++    // Accept new connections.
++    if (fds[1].revents & POLLIN) {
++      while (true) {
++        int client_fd = accept(listen_fd_, nullptr, nullptr);
++        if (client_fd < 0) {
++          break;
++        }
++        SetNonBlocking(client_fd);
++        Connection c;
++        c.fd = client_fd;
++        conns[next_conn_id++] = std::move(c);
++      }
++    }
++
++    // Process client reads/writes.
++    std::vector<uint64_t> to_close;
++    for (size_t i = 2; i < fds.size(); ++i) {
++      uint64_t cid = fd_conn_ids[i];
++      auto it = conns.find(cid);
++      if (it == conns.end()) {
++        continue;
++      }
++      Connection& c = it->second;
++      bool dead = false;
++
++      if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
++        if (!(fds[i].revents & POLLIN)) {
++          dead = true;
++        }
++      }
++
++      if (!dead && (fds[i].revents & POLLIN)) {
++        char buf[65536];
++        while (true) {
++          ssize_t n = read(c.fd, buf, sizeof(buf));
++          if (n > 0) {
++            c.read_buf.append(buf, static_cast<size_t>(n));
++            if (c.read_buf.size() > kMaxLineBytes) {
++              dead = true;
++              break;
++            }
++          } else if (n == 0) {
++            dead = true;
++            break;
++          } else {
++            if (errno != EAGAIN && errno != EWOULDBLOCK) {
++              dead = true;
++            }
++            break;
++          }
++        }
++
++        // Parse complete NDJSON lines.
++        size_t pos = 0;
++        while (!dead) {
++          size_t nl = c.read_buf.find('\n', pos);
++          if (nl == std::string::npos) {
++            if (pos > 0) {
++              c.read_buf.erase(0, pos);
++            }
++            break;
++          }
++          std::string line = c.read_buf.substr(pos, nl - pos);
++          pos = nl + 1;
++          if (!line.empty() && line.back() == '\r') {
++            line.pop_back();
++          }
++          if (line.empty()) {
++            continue;
++          }
++
++          auto parsed = base::JSONReader::Read(line, base::JSON_PARSE_RFC);
++          if (!parsed || !parsed->is_dict()) {
++            c.write_buf.append(SerializeJsonLine(
++                MakeErrorResponse(base::Value(), kErrParseError,
++                                  "Invalid JSON")));
++            continue;
++          }
++          base::DictValue& req = parsed->GetDict();
++          const std::string* method = req.FindString("method");
++          base::Value* id_ptr = req.Find("id");
++          base::Value id = id_ptr ? id_ptr->Clone() : base::Value();
++          if (!method || method->empty()) {
++            c.write_buf.append(SerializeJsonLine(
++                MakeErrorResponse(std::move(id), kErrInvalidRequest,
++                                  "Missing method")));
++            continue;
++          }
++          base::DictValue params;
++          if (auto* p = req.FindDict("params")) {
++            params = p->Clone();
++          }
++
++          if (!c.authenticated) {
++            if (*method != "auth.handshake") {
++              c.write_buf.append(SerializeJsonLine(MakeErrorResponse(
++                  std::move(id), kErrAuthFailed,
++                  "Must call auth.handshake first")));
++              c.close_after_write = true;
++              break;
++            }
++            const std::string* tok = params.FindString("token");
++            if (!tok || *tok != auth_token_) {
++              c.write_buf.append(SerializeJsonLine(MakeErrorResponse(
++                  std::move(id), kErrAuthFailed, "Invalid auth token")));
++              c.close_after_write = true;
++              break;
++            }
++            c.authenticated = true;
++          }
++
++          std::string method_copy = *method;
++          content::GetUIThreadTaskRunner({})->PostTask(
++              FROM_HERE,
++              base::BindOnce(
++                  [](uint64_t conn_id, base::Value req_id, std::string m,
++                     base::DictValue p) {
++                    ZgControlDispatcher::GetInstance()->Dispatch(
++                        m, std::move(p),
++                        base::BindOnce(
++                            [](uint64_t cid_inner, base::Value id_inner,
++                               std::optional<base::DictValue> res, int err,
++                               std::string msg) {
++                              ZgControlServer::GetInstance()->SendReply(
++                                  cid_inner, std::move(id_inner),
++                                  std::move(res), err, msg);
++                            },
++                            conn_id, std::move(req_id)));
++                  },
++                  cid, std::move(id), std::move(method_copy),
++                  std::move(params)));
++        }
++      }
++
++      if (!dead && !c.write_buf.empty() &&
++          ((fds[i].revents & POLLOUT) || c.close_after_write)) {
++        ssize_t n = write(c.fd, c.write_buf.data(), c.write_buf.size());
++        if (n > 0) {
++          c.write_buf.erase(0, static_cast<size_t>(n));
++        } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
++          dead = true;
++        }
++        if (c.close_after_write && c.write_buf.empty()) {
++          dead = true;
++        }
++      }
++
++      if (dead) {
++        to_close.push_back(cid);
++      }
++    }
++
++    for (uint64_t cid : to_close) {
++      auto it = conns.find(cid);
++      if (it != conns.end()) {
++        if (it->second.fd >= 0) {
++          close(it->second.fd);
++        }
++        conns.erase(it);
++      }
++    }
++  }
++
++  for (auto& [cid, c] : conns) {
++    if (c.fd >= 0) {
++      close(c.fd);
++    }
++  }
++}
++
++}  // namespace zg_control
+diff --git a/chrome/browser/zg_control/zg_control_dispatcher.h b/chrome/browser/zg_control/zg_control_dispatcher.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/zg_control/zg_control_dispatcher.h
+@@ -0,0 +1,101 @@
++// Copyright 2026 zg-kernel Authors.
++// Dispatcher for Browser Process private control channel (M1).
++
++#ifndef CHROME_BROWSER_ZG_CONTROL_ZG_CONTROL_DISPATCHER_H_
++#define CHROME_BROWSER_ZG_CONTROL_ZG_CONTROL_DISPATCHER_H_
++
++#include <cstdint>
++#include <map>
++#include <string>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/functional/callback_helpers.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/no_destructor.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "chrome/browser/zg_control/zg_control_server.h"
++#include "content/public/browser/file_select_listener.h"
++#include "third_party/blink/public/mojom/choosers/file_chooser.mojom.h"
++
++namespace content {
++class WebContents;
++}
++
++namespace zg_control {
++
++// Called from Browser::RunFileChooser() to intercept armed file selections
++// without popping up a native OS file picker. Returns true if consumed.
++bool TryConsumeArmedFileChooser(
++    content::WebContents* web_contents,
++    scoped_refptr<content::FileSelectListener> listener,
++    const blink::mojom::FileChooserParams& params);
++
++class ZgControlDispatcher {
++ public:
++  using ReplyCallback = ZgControlServer::ReplyCallback;
++
++  static ZgControlDispatcher* GetInstance();
++
++  ZgControlDispatcher(const ZgControlDispatcher&) = delete;
++  ZgControlDispatcher& operator=(const ZgControlDispatcher&) = delete;
++
++  void Dispatch(const std::string& method,
++                base::DictValue params,
++                ReplyCallback reply);
++
++  bool ConsumeArmedFileChooser(
++      content::WebContents* web_contents,
++      scoped_refptr<content::FileSelectListener> listener,
++      const blink::mojom::FileChooserParams& params);
++
++ private:
++  friend class base::NoDestructor<ZgControlDispatcher>;
++
++  struct ArmedFileChooser {
++    std::string arm_id;
++    std::vector<base::FilePath> paths;
++    base::TimeTicks expires_at;
++  };
++
++  ZgControlDispatcher();
++  ~ZgControlDispatcher();
++
++  void HandleAuthHandshake(base::DictValue params, ReplyCallback reply);
++  void HandleProfileFlush(ReplyCallback reply);
++  void HandleSystemShutdown(base::DictValue params, ReplyCallback reply);
++  void HandleTabList(ReplyCallback reply);
++  void HandleTabCreate(base::DictValue params, ReplyCallback reply);
++  void HandleTabActivate(base::DictValue params, ReplyCallback reply);
++  void HandleTabClose(base::DictValue params, ReplyCallback reply);
++  void HandlePageNavigate(base::DictValue params, ReplyCallback reply);
++  void HandlePageGetState(base::DictValue params, ReplyCallback reply);
++  void HandlePageSetFocus(base::DictValue params, ReplyCallback reply);
++  void HandlePageCaptureFrame(base::DictValue params, ReplyCallback reply);
++  void HandleDomQueryRect(base::DictValue params, ReplyCallback reply);
++  void HandleDomQueryAll(base::DictValue params, ReplyCallback reply);
++  void HandleDomGetTextOrAttr(bool is_attr,
++                              base::DictValue params,
++                              ReplyCallback reply);
++  void HandleInputMouseMove(base::DictValue params, ReplyCallback reply);
++  void HandleInputMouseClick(base::DictValue params, ReplyCallback reply);
++  void HandleInputMouseWheel(base::DictValue params, ReplyCallback reply);
++  void HandleInputKeyEvent(base::DictValue params, ReplyCallback reply);
++  void HandleInputInsertText(base::DictValue params, ReplyCallback reply);
++  void HandleClipboardSet(base::DictValue params, ReplyCallback reply);
++  void HandleClipboardClear(ReplyCallback reply);
++  void HandleClipboardPaste(base::DictValue params, ReplyCallback reply);
++  void HandleFileArmChooser(base::DictValue params, ReplyCallback reply);
++  void HandleFileDisarmChooser(base::DictValue params, ReplyCallback reply);
++  void HandleCookieGetAll(base::DictValue params, ReplyCallback reply);
++  void HandleCookieSet(base::DictValue params, ReplyCallback reply);
++
++  std::map<int32_t, ArmedFileChooser> armed_choosers_;
++  std::map<int32_t, base::ScopedClosureRunner> focus_capturers_;
++  uint64_t next_arm_seq_ = 1;
++};
++
++}  // namespace zg_control
++
++#endif  // CHROME_BROWSER_ZG_CONTROL_ZG_CONTROL_DISPATCHER_H_
+diff --git a/chrome/browser/zg_control/zg_control_dispatcher.cc b/chrome/browser/zg_control/zg_control_dispatcher.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/zg_control/zg_control_dispatcher.cc
+@@ -0,0 +1,1527 @@
++// Copyright 2026 zg-kernel Authors.
++// Dispatcher for Browser Process private control channel (M1).
++
++#include "chrome/browser/zg_control/zg_control_dispatcher.h"
++
++#include <cmath>
++#include <memory>
++#include <optional>
++#include <string>
++#include <tuple>
++#include <utility>
++#include <vector>
++
++#include "base/base64.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/json/json_writer.h"
++#include "base/memory/weak_ptr.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/strings/stringprintf.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "build/build_config.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/lifetime/application_lifetime.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/browser_list.h"
++#include "chrome/browser/ui/browser_navigator.h"
++#include "chrome/browser/ui/browser_navigator_params.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/common/chrome_isolated_world_ids.h"
++#include "components/input/native_web_keyboard_event.h"
++#include "components/sessions/content/session_tab_helper.h"
++#include "components/version_info/version_info.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/visibility.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "net/base/net_errors.h"
++#include "net/cookies/canonical_cookie.h"
++#include "net/cookies/cookie_options.h"
++#include "net/http/http_response_headers.h"
++#include "services/network/public/mojom/cookie_manager.mojom.h"
++#include "third_party/blink/public/common/input/web_input_event.h"
++#include "third_party/blink/public/common/input/web_keyboard_event.h"
++#include "third_party/blink/public/common/input/web_mouse_event.h"
++#include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "ui/base/clipboard/clipboard.h"
++#include "ui/base/clipboard/scoped_clipboard_writer.h"
++#include "ui/base/page_transition_types.h"
++#include "ui/base/window_open_disposition.h"
++#include "ui/events/keycodes/dom/dom_code.h"
++#include "ui/events/keycodes/dom/dom_key.h"
++#include "ui/events/keycodes/dom/keycode_converter.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/events/types/scroll_types.h"
++#include "ui/gfx/codec/jpeg_codec.h"
++#include "ui/gfx/codec/png_codec.h"
++#include "ui/gfx/geometry/point_f.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/size.h"
++#include "url/gurl.h"
++
++namespace zg_control {
++
++namespace {
++
++constexpr int kErrMethodNotFound = -32601;
++constexpr int kErrInvalidParams = -32602;
++constexpr int kErrTabNotFound = -32002;
++constexpr int kErrTimeout = -32007;
++
++int32_t GetTabId(content::WebContents* wc) {
++  if (!wc) {
++    return -1;
++  }
++  return SessionTabHelper::IdForTab(wc).id();
++}
++
++std::string MakeFrameId(content::RenderFrameHost* rfh) {
++  auto gid = rfh->GetGlobalId();
++  return base::StringPrintf("%d:%d", gid.child_id.GetUnsafeValue(),
++                            gid.frame_routing_id);
++}
++
++content::RenderFrameHost* FindFrameById(content::WebContents* wc,
++                                        const std::string& frame_id) {
++  if (!wc || frame_id.empty()) {
++    return wc ? wc->GetPrimaryMainFrame() : nullptr;
++  }
++  content::RenderFrameHost* found = nullptr;
++  wc->GetPrimaryMainFrame()->ForEachRenderFrameHost(
++      [&](content::RenderFrameHost* rfh) {
++        if (!found && MakeFrameId(rfh) == frame_id) {
++          found = rfh;
++        }
++      });
++  return found;
++}
++
++struct TabLookup {
++  Browser* browser = nullptr;
++  int index = -1;
++  content::WebContents* contents = nullptr;
++};
++
++TabLookup FindTabById(int32_t tab_id) {
++  TabLookup out;
++  BrowserList* list = BrowserList::GetInstance();
++  if (!list) {
++    return out;
++  }
++  for (auto it = list->deprecated_begin(); it != list->deprecated_end(); ++it) {
++    Browser* b = *it;
++    TabStripModel* tsm = b->tab_strip_model();
++    for (int i = 0; i < tsm->count(); ++i) {
++      content::WebContents* wc = tsm->GetWebContentsAt(i);
++      if (GetTabId(wc) == tab_id) {
++        out.browser = b;
++        out.index = i;
++        out.contents = wc;
++        return out;
++      }
++    }
++  }
++  return out;
++}
++
++Browser* FindAnyBrowser() {
++  BrowserList* list = BrowserList::GetInstance();
++  if (!list) {
++    return nullptr;
++  }
++  auto it = list->deprecated_begin_browsers_ordered_by_activation();
++  if (it != list->deprecated_end_browsers_ordered_by_activation()) {
++    return *it;
++  }
++  return nullptr;
++}
++
++Profile* FindAnyProfile() {
++  if (Browser* b = FindAnyBrowser()) {
++    return b->profile();
++  }
++  if (g_browser_process && g_browser_process->profile_manager()) {
++    auto profiles = g_browser_process->profile_manager()->GetLoadedProfiles();
++    if (!profiles.empty()) {
++      return profiles[0];
++    }
++  }
++  return nullptr;
++}
++
++std::string JsonEscape(const std::string& s) {
++  std::string out;
++  base::JSONWriter::Write(base::Value(s), &out);
++  return out;
++}
++
++// Self-owning observer that completes a page.navigate request upon
++// DOMContentLoaded / DidFinishLoad / DidFailLoad / timeout.
++class ZgNavigateWaiter : public content::WebContentsObserver {
++ public:
++  ZgNavigateWaiter(content::WebContents* wc,
++                   std::string wait_until,
++                   int timeout_ms,
++                   ZgControlDispatcher::ReplyCallback reply)
++      : content::WebContentsObserver(wc),
++        wait_until_(std::move(wait_until)),
++        reply_(std::move(reply)) {
++    timer_.Start(FROM_HERE, base::Milliseconds(timeout_ms),
++                 base::BindOnce(&ZgNavigateWaiter::OnTimeout,
++                                base::Unretained(this)));
++  }
++
++  void DidFinishNavigation(
++      content::NavigationHandle* handle) override {
++    if (!handle->IsInPrimaryMainFrame()) {
++      return;
++    }
++    if (const net::HttpResponseHeaders* hdrs = handle->GetResponseHeaders()) {
++      http_status_ = hdrs->response_code();
++    }
++    if (handle->GetNetErrorCode() != net::OK && !handle->HasCommitted()) {
++      Finish(false, kErrTimeout, "Navigation failed");
++      return;
++    }
++    if (wait_until_ == "commit") {
++      Finish(true, 0, "");
++    }
++  }
++
++  void DOMContentLoaded(content::RenderFrameHost* rfh) override {
++    if (rfh->IsInPrimaryMainFrame() && wait_until_ == "domcontentloaded") {
++      Finish(true, 0, "");
++    }
++  }
++
++  void DidFinishLoad(content::RenderFrameHost* rfh,
++                     const GURL& validated_url) override {
++    if (rfh->IsInPrimaryMainFrame() &&
++        (wait_until_ == "load" || wait_until_.empty())) {
++      Finish(true, 0, "");
++    }
++  }
++
++  void WebContentsDestroyed() override {
++    Finish(false, kErrTabNotFound, "Tab closed during navigation");
++  }
++
++ private:
++  void OnTimeout() { Finish(false, kErrTimeout, "Navigation timed out"); }
++
++  void Finish(bool ok, int err_code, const std::string& err_msg) {
++    timer_.Stop();
++    auto cb = std::move(reply_);
++    content::WebContents* wc = web_contents();
++    if (cb) {
++      if (ok && wc) {
++        base::DictValue res;
++        res.Set("ok", true);
++        res.Set("finalUrl", wc->GetLastCommittedURL().spec());
++        res.Set("httpStatus", http_status_);
++        std::move(cb).Run(std::move(res), 0, "");
++      } else {
++        std::move(cb).Run(std::nullopt, err_code, err_msg);
++      }
++    }
++    delete this;
++  }
++
++  std::string wait_until_;
++  int http_status_ = 0;
++  base::OneShotTimer timer_;
++  ZgControlDispatcher::ReplyCallback reply_;
++};
++
++// Shared JS snippet executed inside ISOLATED_WORLD_ID_CHROME_INTERNAL to query
++// DOM elements (optionally penetrating open Shadow DOM) and test occlusion.
++std::u16string BuildDomQueryScript(const std::string& selector,
++                                   const std::string& text_filter,
++                                   bool pierce_shadow,
++                                   int limit) {
++  std::string js =
++      "(() => {"
++      "const sel = " + JsonEscape(selector) + ";"
++      "const txt = " + JsonEscape(text_filter) + ";"
++      "const shadow = " + (pierce_shadow ? "true" : "false") + ";"
++      "const lim = " + base::NumberToString(limit) + ";"
++      "const roots = [document];"
++      "if (shadow) {"
++      "  const q = [document];"
++      "  while (q.length) {"
++      "    const r = q.shift();"
++      "    const all = r.querySelectorAll ? r.querySelectorAll('*') : [];"
++      "    for (const el of all) { if (el.shadowRoot) { roots.push(el.shadowRoot); q.push(el.shadowRoot); } }"
++      "  }"
++      "}"
++      "const matched = [];"
++      "const seen = new Set();"
++      "for (const r of roots) {"
++      "  let list = [];"
++      "  try { list = sel ? Array.from(r.querySelectorAll(sel)) : Array.from(r.querySelectorAll('*')); } catch (e) { continue; }"
++      "  for (const el of list) {"
++      "    if (seen.has(el)) continue;"
++      "    if (txt) {"
++      "      const t = (el.innerText || el.textContent || '').trim();"
++      "      if (!t.includes(txt)) continue;"
++      "      if (!sel && el.children && el.children.length > 0) {"
++      "        let childHas = false;"
++      "        for (const ch of el.children) { if (((ch.innerText || ch.textContent || '').trim()).includes(txt)) { childHas = true; break; } }"
++      "        if (childHas) continue;"
++      "      }"
++      "    }"
++      "    seen.add(el);"
++      "    const rect = el.getBoundingClientRect();"
++      "    const cs = getComputedStyle(el);"
++      "    const visible = rect.width > 0 && rect.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && parseFloat(cs.opacity) > 0;"
++      "    const vw = window.innerWidth, vh = window.innerHeight;"
++      "    const inViewport = visible && rect.right > 0 && rect.bottom > 0 && rect.left < vw && rect.top < vh;"
++      "    let occluded = false;"
++      "    if (inViewport) {"
++      "      const cx = Math.min(Math.max(rect.left + rect.width / 2, 0), vw - 1);"
++      "      const cy = Math.min(Math.max(rect.top + rect.height / 2, 0), vh - 1);"
++      "      const hits = document.elementsFromPoint(cx, cy);"
++      "      if (hits && hits.length > 0) {"
++      "        const top = hits[0];"
++      "        if (top !== el && !el.contains(top) && !top.contains(el)) occluded = true;"
++      "      }"
++      "    }"
++      "    matched.push({"
++      "      text: (el.innerText || el.textContent || '').trim().slice(0, 200),"
++      "      visible, inViewport, occluded,"
++      "      x: rect.left, y: rect.top, w: rect.width, h: rect.height"
++      "    });"
++      "    if (matched.length >= lim) break;"
++      "  }"
++      "  if (matched.length >= lim) break;"
++      "}"
++      "return matched;"
++      "})()";
++  return base::UTF8ToUTF16(js);
++}
++
++int ParseModifiers(const base::ListValue* mods) {
++  int mask = blink::WebInputEvent::kNoModifiers;
++  if (!mods) {
++    return mask;
++  }
++  for (const auto& v : *mods) {
++    if (!v.is_string()) {
++      continue;
++    }
++    const std::string m = base::ToLowerASCII(v.GetString());
++    if (m == "shift") {
++      mask |= blink::WebInputEvent::kShiftKey;
++    } else if (m == "control" || m == "ctrl") {
++      mask |= blink::WebInputEvent::kControlKey;
++    } else if (m == "alt" || m == "option") {
++      mask |= blink::WebInputEvent::kAltKey;
++    } else if (m == "meta" || m == "cmd" || m == "command") {
++      mask |= blink::WebInputEvent::kMetaKey;
++    }
++  }
++  return mask;
++}
++
++int KeyNameToWindowsKeyCode(const std::string& key) {
++  if (key == "Enter") return ui::VKEY_RETURN;
++  if (key == "Backspace") return ui::VKEY_BACK;
++  if (key == "Tab") return ui::VKEY_TAB;
++  if (key == "Escape") return ui::VKEY_ESCAPE;
++  if (key == "Delete") return ui::VKEY_DELETE;
++  if (key == "ArrowLeft") return ui::VKEY_LEFT;
++  if (key == "ArrowRight") return ui::VKEY_RIGHT;
++  if (key == "ArrowUp") return ui::VKEY_UP;
++  if (key == "ArrowDown") return ui::VKEY_DOWN;
++  if (key == "Home") return ui::VKEY_HOME;
++  if (key == "End") return ui::VKEY_END;
++  if (key == "PageUp") return ui::VKEY_PRIOR;
++  if (key == "PageDown") return ui::VKEY_NEXT;
++  if (key == " ") return ui::VKEY_SPACE;
++  if (key.size() == 1) {
++    char c = key[0];
++    if (c >= 'a' && c <= 'z') return ui::VKEY_A + (c - 'a');
++    if (c >= 'A' && c <= 'Z') return ui::VKEY_A + (c - 'A');
++    if (c >= '0' && c <= '9') return ui::VKEY_0 + (c - '0');
++  }
++  return 0;
++}
++
++void RunMouseMoveStep(base::WeakPtr<content::WebContents> wc,
++                      std::vector<std::tuple<float, float, int>> points,
++                      size_t idx,
++                      int modifiers,
++                      ZgControlDispatcher::ReplyCallback reply) {
++  if (!wc) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab closed");
++    return;
++  }
++  if (idx >= points.size()) {
++    base::DictValue res;
++    res.Set("ok", true);
++    std::move(reply).Run(std::move(res), 0, "");
++    return;
++  }
++  auto [x, y, delay_ms] = points[idx];
++  blink::WebMouseEvent ev(blink::WebInputEvent::Type::kMouseMove,
++                          gfx::PointF(x, y), gfx::PointF(x, y),
++                          blink::WebPointerProperties::Button::kNoButton, 0,
++                          modifiers, base::TimeTicks::Now());
++  wc->ZgRouteMouseEvent(ev);
++  if (idx + 1 >= points.size()) {
++    base::DictValue res;
++    res.Set("ok", true);
++    std::move(reply).Run(std::move(res), 0, "");
++    return;
++  }
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(&RunMouseMoveStep, wc, std::move(points), idx + 1,
++                     modifiers, std::move(reply)),
++      base::Milliseconds(delay_ms > 0 ? delay_ms : 1));
++}
++
++void RunWheelStep(base::WeakPtr<content::WebContents> wc,
++                  float x,
++                  float y,
++                  std::vector<std::tuple<float, float, int>> steps,
++                  size_t idx,
++                  ZgControlDispatcher::ReplyCallback reply) {
++  if (!wc) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab closed");
++    return;
++  }
++  if (idx >= steps.size()) {
++    base::DictValue res;
++    res.Set("ok", true);
++    std::move(reply).Run(std::move(res), 0, "");
++    return;
++  }
++  auto [dx, dy, delay_ms] = steps[idx];
++  blink::WebMouseWheelEvent ev(blink::WebInputEvent::Type::kMouseWheel,
++                               blink::WebInputEvent::kNoModifiers,
++                               base::TimeTicks::Now());
++  ev.SetPositionInWidget(x, y);
++  ev.SetPositionInScreen(x, y);
++  ev.delta_x = dx;
++  ev.delta_y = dy;
++  ev.delta_units = ui::ScrollGranularity::kScrollByPrecisePixel;
++  ev.phase = (idx == 0) ? blink::WebMouseWheelEvent::kPhaseBegan
++                        : blink::WebMouseWheelEvent::kPhaseChanged;
++  wc->ZgRouteMouseWheelEvent(ev);
++
++  if (idx + 1 >= steps.size()) {
++    base::DictValue res;
++    res.Set("ok", true);
++    std::move(reply).Run(std::move(res), 0, "");
++    return;
++  }
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(&RunWheelStep, wc, x, y, std::move(steps), idx + 1,
++                     std::move(reply)),
++      base::Milliseconds(delay_ms > 0 ? delay_ms : 16));
++}
++
++}  // namespace
++
++bool TryConsumeArmedFileChooser(
++    content::WebContents* web_contents,
++    scoped_refptr<content::FileSelectListener> listener,
++    const blink::mojom::FileChooserParams& params) {
++  return ZgControlDispatcher::GetInstance()->ConsumeArmedFileChooser(
++      web_contents, std::move(listener), params);
++}
++
++// static
++ZgControlDispatcher* ZgControlDispatcher::GetInstance() {
++  static base::NoDestructor<ZgControlDispatcher> instance;
++  return instance.get();
++}
++
++ZgControlDispatcher::ZgControlDispatcher() = default;
++ZgControlDispatcher::~ZgControlDispatcher() = default;
++
++bool ZgControlDispatcher::ConsumeArmedFileChooser(
++    content::WebContents* web_contents,
++    scoped_refptr<content::FileSelectListener> listener,
++    const blink::mojom::FileChooserParams& params) {
++  if (!web_contents || !ZgControlServer::GetInstance()->IsRunning()) {
++    return false;
++  }
++  int32_t tab_id = GetTabId(web_contents);
++  auto it = armed_choosers_.find(tab_id);
++  if (it == armed_choosers_.end()) {
++    return false;
++  }
++  ArmedFileChooser armed = std::move(it->second);
++  armed_choosers_.erase(it);  // Strictly one-shot.
++
++  if (base::TimeTicks::Now() > armed.expires_at) {
++    return false;
++  }
++
++  std::vector<blink::mojom::FileChooserFileInfoPtr> files;
++  files.reserve(armed.paths.size());
++  for (const auto& path : armed.paths) {
++    files.push_back(blink::mojom::FileChooserFileInfo::NewNativeFile(
++        blink::mojom::NativeFileInfo::New(path, std::u16string(),
++                                          std::vector<std::u16string>())));
++  }
++  int count = static_cast<int>(files.size());
++  listener->FileSelected(std::move(files), base::FilePath(), params.mode);
++
++  base::DictValue notif;
++  notif.Set("tabId", tab_id);
++  notif.Set("armId", armed.arm_id);
++  notif.Set("fileCount", count);
++  ZgControlServer::GetInstance()->BroadcastNotification(
++      "file.onChooserConsumed", std::move(notif));
++  return true;
++}
++
++void ZgControlDispatcher::Dispatch(const std::string& method,
++                                   base::DictValue params,
++                                   ReplyCallback reply) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  if (method == "auth.handshake") {
++    HandleAuthHandshake(std::move(params), std::move(reply));
++  } else if (method == "profile.flush") {
++    HandleProfileFlush(std::move(reply));
++  } else if (method == "system.shutdown") {
++    HandleSystemShutdown(std::move(params), std::move(reply));
++  } else if (method == "tab.list") {
++    HandleTabList(std::move(reply));
++  } else if (method == "tab.create") {
++    HandleTabCreate(std::move(params), std::move(reply));
++  } else if (method == "tab.activate") {
++    HandleTabActivate(std::move(params), std::move(reply));
++  } else if (method == "tab.close") {
++    HandleTabClose(std::move(params), std::move(reply));
++  } else if (method == "page.navigate") {
++    HandlePageNavigate(std::move(params), std::move(reply));
++  } else if (method == "page.getState") {
++    HandlePageGetState(std::move(params), std::move(reply));
++  } else if (method == "page.setFocus") {
++    HandlePageSetFocus(std::move(params), std::move(reply));
++  } else if (method == "page.captureFrame") {
++    HandlePageCaptureFrame(std::move(params), std::move(reply));
++  } else if (method == "dom.queryRect") {
++    HandleDomQueryRect(std::move(params), std::move(reply));
++  } else if (method == "dom.queryAll") {
++    HandleDomQueryAll(std::move(params), std::move(reply));
++  } else if (method == "dom.getText") {
++    HandleDomGetTextOrAttr(false, std::move(params), std::move(reply));
++  } else if (method == "dom.getAttr") {
++    HandleDomGetTextOrAttr(true, std::move(params), std::move(reply));
++  } else if (method == "input.mouseMove") {
++    HandleInputMouseMove(std::move(params), std::move(reply));
++  } else if (method == "input.mouseClick") {
++    HandleInputMouseClick(std::move(params), std::move(reply));
++  } else if (method == "input.mouseWheel") {
++    HandleInputMouseWheel(std::move(params), std::move(reply));
++  } else if (method == "input.keyEvent") {
++    HandleInputKeyEvent(std::move(params), std::move(reply));
++  } else if (method == "input.insertText") {
++    HandleInputInsertText(std::move(params), std::move(reply));
++  } else if (method == "clipboard.set") {
++    HandleClipboardSet(std::move(params), std::move(reply));
++  } else if (method == "clipboard.clear") {
++    HandleClipboardClear(std::move(reply));
++  } else if (method == "clipboard.paste") {
++    HandleClipboardPaste(std::move(params), std::move(reply));
++  } else if (method == "file.armChooser") {
++    HandleFileArmChooser(std::move(params), std::move(reply));
++  } else if (method == "file.disarmChooser") {
++    HandleFileDisarmChooser(std::move(params), std::move(reply));
++  } else if (method == "cookie.getAll") {
++    HandleCookieGetAll(std::move(params), std::move(reply));
++  } else if (method == "cookie.set") {
++    HandleCookieSet(std::move(params), std::move(reply));
++  } else {
++    std::move(reply).Run(std::nullopt, kErrMethodNotFound,
++                         "Unknown method: " + method);
++  }
++}
++
++void ZgControlDispatcher::HandleAuthHandshake(base::DictValue params,
++                                              ReplyCallback reply) {
++  base::DictValue res;
++  res.Set("ok", true);
++  res.Set("chromiumVersion", std::string(version_info::GetVersionNumber()));
++  if (Profile* p = FindAnyProfile()) {
++    res.Set("profileId", p->GetBaseName().AsUTF8Unsafe());
++  } else {
++    res.Set("profileId", "default");
++  }
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleProfileFlush(ReplyCallback reply) {
++  if (g_browser_process && g_browser_process->profile_manager()) {
++    for (Profile* p :
++         g_browser_process->profile_manager()->GetLoadedProfiles()) {
++      if (auto* sp = p->GetDefaultStoragePartition()) {
++        sp->Flush();
++      }
++    }
++  }
++  base::DictValue res;
++  res.Set("ok", true);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleSystemShutdown(base::DictValue params,
++                                               ReplyCallback reply) {
++  if (g_browser_process && g_browser_process->profile_manager()) {
++    for (Profile* p :
++         g_browser_process->profile_manager()->GetLoadedProfiles()) {
++      if (auto* sp = p->GetDefaultStoragePartition()) {
++        sp->Flush();
++      }
++    }
++  }
++  base::DictValue res;
++  res.Set("ok", true);
++  std::move(reply).Run(std::move(res), 0, "");
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, base::BindOnce(&chrome::AttemptExit), base::Milliseconds(100));
++}
++
++void ZgControlDispatcher::HandleTabList(ReplyCallback reply) {
++  base::ListValue tabs;
++  BrowserList* list = BrowserList::GetInstance();
++  if (list) {
++    for (auto it = list->deprecated_begin(); it != list->deprecated_end();
++         ++it) {
++      Browser* b = *it;
++      TabStripModel* tsm = b->tab_strip_model();
++      int active_idx = tsm->active_index();
++      for (int i = 0; i < tsm->count(); ++i) {
++        content::WebContents* wc = tsm->GetWebContentsAt(i);
++        base::DictValue item;
++        item.Set("tabId", GetTabId(wc));
++        item.Set("url", wc->GetLastCommittedURL().spec());
++        item.Set("title", base::UTF16ToUTF8(wc->GetTitle()));
++        item.Set("active", i == active_idx);
++        item.Set("loading", wc->IsLoading());
++        tabs.Append(std::move(item));
++      }
++    }
++  }
++  base::DictValue res;
++  res.Set("tabs", std::move(tabs));
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleTabCreate(base::DictValue params,
++                                          ReplyCallback reply) {
++  Browser* b = FindAnyBrowser();
++  if (!b) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "No browser window");
++    return;
++  }
++  const std::string* url_str = params.FindString("url");
++  bool active = params.FindBool("active").value_or(true);
++  GURL url = (url_str && !url_str->empty()) ? GURL(*url_str)
++                                            : GURL("about:blank");
++  NavigateParams nav(b, url, ui::PAGE_TRANSITION_TYPED);
++  nav.disposition = active ? WindowOpenDisposition::NEW_FOREGROUND_TAB
++                           : WindowOpenDisposition::NEW_BACKGROUND_TAB;
++  Navigate(&nav);
++  content::WebContents* wc = nav.navigated_or_inserted_contents;
++  if (!wc) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound,
++                         "Failed to create tab");
++    return;
++  }
++  base::DictValue res;
++  res.Set("tabId", GetTabId(wc));
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleTabActivate(base::DictValue params,
++                                            ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  if (!tab_id) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams, "Missing tabId");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  t.browser->tab_strip_model()->ActivateTabAt(t.index);
++  base::DictValue res;
++  res.Set("ok", true);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleTabClose(base::DictValue params,
++                                         ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  if (!tab_id) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams, "Missing tabId");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  focus_capturers_.erase(*tab_id);
++  armed_choosers_.erase(*tab_id);
++  t.browser->tab_strip_model()->CloseWebContentsAt(t.index, 0);
++  base::DictValue res;
++  res.Set("ok", true);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandlePageNavigate(base::DictValue params,
++                                             ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  const std::string* url_str = params.FindString("url");
++  if (!tab_id || !url_str || url_str->empty()) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams,
++                         "Missing tabId or url");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  std::string wait_until = "load";
++  if (const std::string* wu = params.FindString("waitUntil")) {
++    wait_until = base::ToLowerASCII(*wu);
++  }
++  int timeout_ms = params.FindInt("timeoutMs").value_or(30000);
++  // Self-owning waiter cleans itself up on completion or timeout.
++  new ZgNavigateWaiter(t.contents, wait_until, timeout_ms, std::move(reply));
++
++  content::NavigationController::LoadURLParams load_params(GURL(*url_str));
++  load_params.transition_type = ui::PAGE_TRANSITION_TYPED;
++  t.contents->GetController().LoadURLWithParams(load_params);
++}
++
++void ZgControlDispatcher::HandlePageGetState(base::DictValue params,
++                                             ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  if (!tab_id) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams, "Missing tabId");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  base::DictValue base_res;
++  base_res.Set("url", t.contents->GetLastCommittedURL().spec());
++  base_res.Set("title", base::UTF16ToUTF8(t.contents->GetTitle()));
++  base_res.Set("loading", t.contents->IsLoading());
++  gfx::Size sz = t.contents->GetContainerBounds().size();
++  base::DictValue vp;
++  vp.Set("width", sz.width());
++  vp.Set("height", sz.height());
++  base_res.Set("viewport", std::move(vp));
++  auto vis = t.contents->GetVisibility();
++  base_res.Set("visibility", vis == content::Visibility::VISIBLE ? "visible"
++                                                                 : "hidden");
++
++  t.contents->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
++      u"({x: window.scrollX || 0, y: window.scrollY || 0, hasFocus: "
++      u"document.hasFocus(), visibility: document.visibilityState})",
++      base::BindOnce(
++          [](base::DictValue res, ReplyCallback cb, base::Value val) {
++            if (val.is_dict()) {
++              const auto& d = val.GetDict();
++              base::DictValue sc;
++              sc.Set("x", d.FindDouble("x").value_or(0.0));
++              sc.Set("y", d.FindDouble("y").value_or(0.0));
++              res.Set("scroll", std::move(sc));
++              res.Set("hasFocus", d.FindBool("hasFocus").value_or(false));
++              if (const std::string* v = d.FindString("visibility")) {
++                res.Set("visibility", *v);
++              }
++            }
++            std::move(cb).Run(std::move(res), 0, "");
++          },
++          std::move(base_res), std::move(reply)),
++      ISOLATED_WORLD_ID_CHROME_INTERNAL);
++}
++
++void ZgControlDispatcher::HandlePageSetFocus(base::DictValue params,
++                                             ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  if (!tab_id) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams, "Missing tabId");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  bool focused = params.FindBool("focused").value_or(true);
++  if (focused) {
++    // Persistent visibility + focus lock for offscreen/background tabs.
++    if (focus_capturers_.find(*tab_id) == focus_capturers_.end()) {
++      focus_capturers_[*tab_id] = t.contents->IncrementCapturerCount(
++          gfx::Size(), /*stay_hidden=*/false, /*stay_awake=*/true,
++          /*is_activity=*/true);
++    }
++    t.contents->ZgSetFocusLocked(true);
++    t.contents->Focus();
++  } else {
++    t.contents->ZgSetFocusLocked(false);
++    focus_capturers_.erase(*tab_id);
++  }
++  base::DictValue res;
++  res.Set("ok", true);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandlePageCaptureFrame(base::DictValue params,
++                                                 ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  if (!tab_id) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams, "Missing tabId");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents || !t.contents->GetRenderWidgetHostView()) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound,
++                         "Tab or view not found");
++    return;
++  }
++  std::string format = "png";
++  if (const std::string* f = params.FindString("format")) {
++    format = base::ToLowerASCII(*f);
++  }
++  int quality = params.FindInt("quality").value_or(80);
++  if (quality < 1 || quality > 100) {
++    quality = 80;
++  }
++
++  t.contents->GetRenderWidgetHostView()->CopyFromSurface(
++      gfx::Rect(), gfx::Size(), base::Seconds(10),
++      base::BindOnce(
++          [](std::string fmt, int qual, ReplyCallback cb,
++             const content::CopyFromSurfaceResult& result) {
++            if (!result.has_value() || result->bitmap.drawsNothing()) {
++              std::move(cb).Run(std::nullopt, kErrTimeout,
++                                "CopyFromSurface failed");
++              return;
++            }
++            const SkBitmap& bmp = result->bitmap;
++            std::optional<std::vector<uint8_t>> encoded;
++            if (fmt == "jpeg" || fmt == "jpg") {
++              encoded = gfx::JPEGCodec::Encode(bmp, qual);
++            } else {
++              encoded = gfx::PNGCodec::EncodeBGRASkBitmap(bmp, false);
++            }
++            if (!encoded) {
++              std::move(cb).Run(std::nullopt, kErrTimeout,
++                                "Image encode failed");
++              return;
++            }
++            base::DictValue res;
++            res.Set("base64", base::Base64Encode(*encoded));
++            res.Set("width", bmp.width());
++            res.Set("height", bmp.height());
++            std::move(cb).Run(std::move(res), 0, "");
++          },
++          std::move(format), quality, std::move(reply)));
++}
++
++void ZgControlDispatcher::HandleDomQueryRect(base::DictValue params,
++                                             ReplyCallback reply) {
++  params.Set("limit", 1);
++  HandleDomQueryAll(
++      std::move(params),
++      base::BindOnce(
++          [](ReplyCallback cb, std::optional<base::DictValue> all_res,
++             int err, std::string msg) {
++            if (!all_res) {
++              std::move(cb).Run(std::nullopt, err, std::move(msg));
++              return;
++            }
++            auto* items = all_res->FindList("items");
++            if (!items || items->empty() || !(*items)[0].is_dict()) {
++              base::DictValue not_found;
++              not_found.Set("found", false);
++              std::move(cb).Run(std::move(not_found), 0, "");
++              return;
++            }
++            base::DictValue first = (*items)[0].GetDict().Clone();
++            first.Set("found", true);
++            std::move(cb).Run(std::move(first), 0, "");
++          },
++          std::move(reply)));
++}
++
++void ZgControlDispatcher::HandleDomQueryAll(base::DictValue params,
++                                            ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  if (!tab_id) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams, "Missing tabId");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  std::string selector;
++  if (const std::string* s = params.FindString("selector")) {
++    selector = *s;
++  }
++  std::string text_filter;
++  if (const std::string* tx = params.FindString("text")) {
++    text_filter = *tx;
++  }
++  if (selector.empty() && text_filter.empty()) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams,
++                         "Provide selector or text");
++    return;
++  }
++  bool shadow = params.FindBool("shadow").value_or(true);
++  bool all_frames = params.FindBool("allFrames").value_or(true);
++  int limit = params.FindInt("limit").value_or(50);
++  if (limit < 1) {
++    limit = 1;
++  }
++
++  std::vector<content::GlobalRenderFrameHostId> frame_ids;
++  if (all_frames) {
++    t.contents->GetPrimaryMainFrame()->ForEachRenderFrameHost(
++        [&](content::RenderFrameHost* rfh) {
++          if (rfh->IsRenderFrameLive()) {
++            frame_ids.push_back(rfh->GetGlobalId());
++          }
++        });
++  } else {
++    frame_ids.push_back(t.contents->GetPrimaryMainFrame()->GetGlobalId());
++  }
++
++  struct Aggregator : public base::RefCounted<Aggregator> {
++    size_t remaining = 0;
++    int limit = 50;
++    base::ListValue items;
++    ReplyCallback cb;
++   private:
++    friend class base::RefCounted<Aggregator>;
++    ~Aggregator() = default;
++  };
++
++  auto agg = base::MakeRefCounted<Aggregator>();
++  agg->remaining = frame_ids.size();
++  agg->limit = limit;
++  agg->cb = std::move(reply);
++
++  if (frame_ids.empty()) {
++    base::DictValue res;
++    res.Set("items", base::ListValue());
++    std::move(agg->cb).Run(std::move(res), 0, "");
++    return;
++  }
++
++  std::u16string script =
++      BuildDomQueryScript(selector, text_filter, shadow, limit);
++  for (auto gid : frame_ids) {
++    content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(gid);
++    if (!rfh) {
++      if (--agg->remaining == 0 && agg->cb) {
++        base::DictValue res;
++        res.Set("items", std::move(agg->items));
++        std::move(agg->cb).Run(std::move(res), 0, "");
++      }
++      continue;
++    }
++    rfh->ExecuteJavaScriptInIsolatedWorld(
++        script,
++        base::BindOnce(
++            [](scoped_refptr<Aggregator> a,
++               content::GlobalRenderFrameHostId frame_gid, base::Value val) {
++              content::RenderFrameHost* live_rfh =
++                  content::RenderFrameHost::FromID(frame_gid);
++              content::RenderWidgetHostView* view =
++                  live_rfh ? live_rfh->GetView() : nullptr;
++              std::string fid =
++                  live_rfh ? MakeFrameId(live_rfh) : std::string();
++              if (val.is_list()) {
++                for (const auto& entry : val.GetList()) {
++                  if (static_cast<int>(a->items.size()) >= a->limit) {
++                    break;
++                  }
++                  if (!entry.is_dict()) {
++                    continue;
++                  }
++                  const auto& d = entry.GetDict();
++                  float x = static_cast<float>(d.FindDouble("x").value_or(0.0));
++                  float y = static_cast<float>(d.FindDouble("y").value_or(0.0));
++                  float w = static_cast<float>(d.FindDouble("w").value_or(0.0));
++                  float h = static_cast<float>(d.FindDouble("h").value_or(0.0));
++                  gfx::PointF root_pt(x, y);
++                  if (view && live_rfh && !live_rfh->IsInPrimaryMainFrame()) {
++                    root_pt = view->TransformPointToRootCoordSpaceF(root_pt);
++                  }
++                  base::DictValue rect;
++                  rect.Set("x", static_cast<double>(root_pt.x()));
++                  rect.Set("y", static_cast<double>(root_pt.y()));
++                  rect.Set("w", static_cast<double>(w));
++                  rect.Set("h", static_cast<double>(h));
++
++                  base::DictValue out;
++                  out.Set("index", static_cast<int>(a->items.size()));
++                  if (const std::string* tx = d.FindString("text")) {
++                    out.Set("text", *tx);
++                  }
++                  out.Set("visible", d.FindBool("visible").value_or(false));
++                  out.Set("inViewport",
++                          d.FindBool("inViewport").value_or(false));
++                  out.Set("occluded", d.FindBool("occluded").value_or(false));
++                  out.Set("frameId", fid);
++                  out.Set("rect", std::move(rect));
++                  a->items.Append(std::move(out));
++                }
++              }
++              if (--a->remaining == 0 && a->cb) {
++                base::DictValue res;
++                res.Set("items", std::move(a->items));
++                std::move(a->cb).Run(std::move(res), 0, "");
++              }
++            },
++            agg, gid),
++        ISOLATED_WORLD_ID_CHROME_INTERNAL);
++  }
++}
++
++void ZgControlDispatcher::HandleDomGetTextOrAttr(bool is_attr,
++                                                 base::DictValue params,
++                                                 ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  const std::string* selector = params.FindString("selector");
++  if (!tab_id || !selector || selector->empty()) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams,
++                         "Missing tabId or selector");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  std::string frame_id;
++  if (const std::string* fid = params.FindString("frameId")) {
++    frame_id = *fid;
++  }
++  content::RenderFrameHost* rfh = FindFrameById(t.contents, frame_id);
++  if (!rfh) {
++    base::DictValue res;
++    res.Set("found", false);
++    std::move(reply).Run(std::move(res), 0, "");
++    return;
++  }
++  std::string attr_name;
++  if (is_attr) {
++    const std::string* a = params.FindString("attr");
++    if (!a || a->empty()) {
++      std::move(reply).Run(std::nullopt, kErrInvalidParams, "Missing attr");
++      return;
++    }
++    attr_name = *a;
++  }
++
++  std::string js =
++      "(() => {"
++      "const sel = " + JsonEscape(*selector) + ";"
++      "const findEl = (root) => {"
++      "  const direct = root.querySelector ? root.querySelector(sel) : null;"
++      "  if (direct) return direct;"
++      "  const all = root.querySelectorAll ? root.querySelectorAll('*') : [];"
++      "  for (const e of all) { if (e.shadowRoot) { const r = findEl(e.shadowRoot); if (r) return r; } }"
++      "  return null;"
++      "};"
++      "const el = findEl(document);"
++      "if (!el) return {found: false, value: ''};";
++  if (is_attr) {
++    js += "const a = " + JsonEscape(attr_name) + ";"
++          "const v = (a === 'value' && 'value' in el) ? String(el.value) : (el.getAttribute(a) ?? '');"
++          "return {found: true, value: v};})()";
++  } else {
++    js += "const v = ('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) ? String(el.value) : (el.innerText || el.textContent || '');"
++          "return {found: true, value: v};})()";
++  }
++
++  rfh->ExecuteJavaScriptInIsolatedWorld(
++      base::UTF8ToUTF16(js),
++      base::BindOnce(
++          [](ReplyCallback cb, base::Value val) {
++            if (val.is_dict()) {
++              std::move(cb).Run(std::move(val).TakeDict(), 0, "");
++            } else {
++              base::DictValue res;
++              res.Set("found", false);
++              res.Set("value", "");
++              std::move(cb).Run(std::move(res), 0, "");
++            }
++          },
++          std::move(reply)),
++      ISOLATED_WORLD_ID_CHROME_INTERNAL);
++}
++
++void ZgControlDispatcher::HandleInputMouseMove(base::DictValue params,
++                                               ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  const base::ListValue* pts = params.FindList("points");
++  if (!tab_id || !pts || pts->empty()) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams,
++                         "Missing tabId or points");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  std::vector<std::tuple<float, float, int>> parsed;
++  parsed.reserve(pts->size());
++  for (const auto& item : *pts) {
++    if (!item.is_dict()) {
++      continue;
++    }
++    const auto& d = item.GetDict();
++    float x = static_cast<float>(d.FindDouble("x").value_or(0.0));
++    float y = static_cast<float>(d.FindDouble("y").value_or(0.0));
++    int delay_ms = d.FindInt("delayMs").value_or(10);
++    parsed.emplace_back(x, y, delay_ms);
++  }
++  int mods = ParseModifiers(params.FindList("modifiers"));
++  RunMouseMoveStep(t.contents->GetWeakPtr(), std::move(parsed), 0, mods,
++                   std::move(reply));
++}
++
++void ZgControlDispatcher::HandleInputMouseClick(base::DictValue params,
++                                                ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  auto x_opt = params.FindDouble("x");
++  auto y_opt = params.FindDouble("y");
++  if (!tab_id || !x_opt || !y_opt) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams,
++                         "Missing tabId, x, or y");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  float x = static_cast<float>(*x_opt);
++  float y = static_cast<float>(*y_opt);
++  int click_count = params.FindInt("clickCount").value_or(1);
++  int press_ms = params.FindInt("pressMs").value_or(55);
++  std::string btn_str = "left";
++  if (const std::string* b = params.FindString("button")) {
++    btn_str = base::ToLowerASCII(*b);
++  }
++  auto btn = blink::WebPointerProperties::Button::kLeft;
++  int down_mod = blink::WebInputEvent::kLeftButtonDown;
++  if (btn_str == "right") {
++    btn = blink::WebPointerProperties::Button::kRight;
++    down_mod = blink::WebInputEvent::kRightButtonDown;
++  } else if (btn_str == "middle") {
++    btn = blink::WebPointerProperties::Button::kMiddle;
++    down_mod = blink::WebInputEvent::kMiddleButtonDown;
++  }
++  int base_mods = ParseModifiers(params.FindList("modifiers"));
++
++  blink::WebMouseEvent move_ev(blink::WebInputEvent::Type::kMouseMove,
++                               gfx::PointF(x, y), gfx::PointF(x, y),
++                               blink::WebPointerProperties::Button::kNoButton,
++                               0, base_mods, base::TimeTicks::Now());
++  t.contents->ZgRouteMouseEvent(move_ev);
++
++  blink::WebMouseEvent down_ev(blink::WebInputEvent::Type::kMouseDown,
++                               gfx::PointF(x, y), gfx::PointF(x, y), btn,
++                               click_count, base_mods | down_mod,
++                               base::TimeTicks::Now());
++  t.contents->ZgRouteMouseEvent(down_ev);
++
++  base::WeakPtr<content::WebContents> weak_wc = t.contents->GetWeakPtr();
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::WeakPtr<content::WebContents> wc, float px, float py,
++             blink::WebPointerProperties::Button button, int cc, int mods,
++             ReplyCallback cb) {
++            if (!wc) {
++              std::move(cb).Run(std::nullopt, kErrTabNotFound, "Tab closed");
++              return;
++            }
++            blink::WebMouseEvent up_ev(blink::WebInputEvent::Type::kMouseUp,
++                                       gfx::PointF(px, py), gfx::PointF(px, py),
++                                       button, cc, mods,
++                                       base::TimeTicks::Now());
++            wc->ZgRouteMouseEvent(up_ev);
++            base::DictValue res;
++            res.Set("ok", true);
++            std::move(cb).Run(std::move(res), 0, "");
++          },
++          weak_wc, x, y, btn, click_count, base_mods, std::move(reply)),
++      base::Milliseconds(press_ms > 0 ? press_ms : 1));
++}
++
++void ZgControlDispatcher::HandleInputMouseWheel(base::DictValue params,
++                                                ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  const base::ListValue* steps = params.FindList("steps");
++  if (!tab_id || !steps || steps->empty()) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams,
++                         "Missing tabId or steps");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  float x = static_cast<float>(params.FindDouble("x").value_or(400.0));
++  float y = static_cast<float>(params.FindDouble("y").value_or(400.0));
++  std::vector<std::tuple<float, float, int>> parsed;
++  parsed.reserve(steps->size());
++  for (const auto& item : *steps) {
++    if (!item.is_dict()) {
++      continue;
++    }
++    const auto& d = item.GetDict();
++    float dx = static_cast<float>(d.FindDouble("dx").value_or(0.0));
++    float dy = static_cast<float>(d.FindDouble("dy").value_or(0.0));
++    int delay_ms = d.FindInt("delayMs").value_or(20);
++    parsed.emplace_back(dx, dy, delay_ms);
++  }
++  RunWheelStep(t.contents->GetWeakPtr(), x, y, std::move(parsed), 0,
++               std::move(reply));
++}
++
++void ZgControlDispatcher::HandleInputKeyEvent(base::DictValue params,
++                                              ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  const std::string* key = params.FindString("key");
++  if (!tab_id || !key || key->empty()) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams,
++                         "Missing tabId or key");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  std::string code_str;
++  if (const std::string* c = params.FindString("code")) {
++    code_str = *c;
++  }
++  std::string action = "press";
++  if (const std::string* a = params.FindString("action")) {
++    action = base::ToLowerASCII(*a);
++  }
++  int mods = ParseModifiers(params.FindList("modifiers"));
++
++  std::vector<std::pair<std::string, std::string>> edit_cmds;
++  if (const base::ListValue* cmds = params.FindList("commands")) {
++    for (const auto& cv : *cmds) {
++      if (cv.is_string() && !cv.GetString().empty()) {
++        edit_cmds.emplace_back(cv.GetString(), "");
++      }
++    }
++  }
++  // Auto-map common editing shortcuts so macOS Cmd+V / Ctrl+V works reliably
++  // without relying on AppKit menu shortcut routing.
++  const std::string lower_key = base::ToLowerASCII(*key);
++  bool accel = (mods & blink::WebInputEvent::kMetaKey) ||
++               (mods & blink::WebInputEvent::kControlKey);
++  if (edit_cmds.empty() && accel && action != "up") {
++    if (lower_key == "v") {
++      edit_cmds.emplace_back("paste", "");
++    } else if (lower_key == "a") {
++      edit_cmds.emplace_back("selectAll", "");
++    } else if (lower_key == "c") {
++      edit_cmds.emplace_back("copy", "");
++    } else if (lower_key == "x") {
++      edit_cmds.emplace_back("cut", "");
++    } else if (lower_key == "z") {
++      edit_cmds.emplace_back(
++          (mods & blink::WebInputEvent::kShiftKey) ? "redo" : "undo", "");
++    }
++  }
++
++  auto build_event = [&](blink::WebInputEvent::Type type) {
++    input::NativeWebKeyboardEvent ev(type, mods, base::TimeTicks::Now());
++    ev.windows_key_code = KeyNameToWindowsKeyCode(*key);
++    if (!code_str.empty()) {
++      ev.dom_code =
++          static_cast<int>(ui::KeycodeConverter::CodeStringToDomCode(code_str));
++    }
++    ev.dom_key = static_cast<uint32_t>(static_cast<ui::DomKey::Base>(
++        ui::KeycodeConverter::KeyStringToDomKey(*key)));
++    if (type == blink::WebInputEvent::Type::kChar && key->size() == 1) {
++      ev.text[0] = static_cast<char16_t>((*key)[0]);
++      ev.unmodified_text[0] = static_cast<char16_t>((*key)[0]);
++    } else if (type == blink::WebInputEvent::Type::kChar && *key == "Enter") {
++      ev.text[0] = '\r';
++      ev.unmodified_text[0] = '\r';
++    }
++    return ev;
++  };
++
++  if (action == "down" || action == "press") {
++    t.contents->ZgForwardKeyboardEventWithCommands(
++        build_event(blink::WebInputEvent::Type::kRawKeyDown), edit_cmds);
++    if (edit_cmds.empty() && (key->size() == 1 || *key == "Enter") && !accel) {
++      t.contents->ZgForwardKeyboardEventWithCommands(
++          build_event(blink::WebInputEvent::Type::kChar), {});
++    }
++  }
++  if (action == "up" || action == "press") {
++    t.contents->ZgForwardKeyboardEventWithCommands(
++        build_event(blink::WebInputEvent::Type::kKeyUp), {});
++  }
++
++  base::DictValue res;
++  res.Set("ok", true);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleInputInsertText(base::DictValue params,
++                                                ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  const std::string* text = params.FindString("text");
++  if (!tab_id || !text) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams,
++                         "Missing tabId or text");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  t.contents->ZgImeCommitText(base::UTF8ToUTF16(*text));
++  base::DictValue res;
++  res.Set("ok", true);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleClipboardSet(base::DictValue params,
++                                             ReplyCallback reply) {
++  ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
++  if (const std::string* text = params.FindString("text")) {
++    writer.WriteText(base::UTF8ToUTF16(*text));
++  }
++  if (const std::string* html = params.FindString("html")) {
++    writer.WriteHTML(base::UTF8ToUTF16(*html), std::string());
++  }
++  if (const std::string* img_b64 = params.FindString("imageBase64")) {
++    if (auto bytes = base::Base64Decode(*img_b64)) {
++      SkBitmap bmp = gfx::PNGCodec::Decode(*bytes);
++      if (!bmp.drawsNothing()) {
++        writer.WriteImage(bmp);
++      }
++    }
++  }
++  base::DictValue res;
++  res.Set("ok", true);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleClipboardClear(ReplyCallback reply) {
++  ui::Clipboard::GetForCurrentThread()->Clear(ui::ClipboardBuffer::kCopyPaste);
++  base::DictValue res;
++  res.Set("ok", true);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleClipboardPaste(base::DictValue params,
++                                               ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  if (!tab_id) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams, "Missing tabId");
++    return;
++  }
++  TabLookup t = FindTabById(*tab_id);
++  if (!t.contents) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
++    return;
++  }
++  t.contents->Paste();
++  base::DictValue res;
++  res.Set("ok", true);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleFileArmChooser(base::DictValue params,
++                                               ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  const base::ListValue* paths = params.FindList("paths");
++  if (!tab_id || !paths || paths->empty()) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams,
++                         "Missing tabId or paths");
++    return;
++  }
++  int ttl_ms = params.FindInt("ttlMs").value_or(10000);
++  if (ttl_ms < 500) {
++    ttl_ms = 500;
++  }
++  ArmedFileChooser armed;
++  armed.arm_id = base::StringPrintf("arm_%llu",
++                                    static_cast<unsigned long long>(next_arm_seq_++));
++  armed.expires_at = base::TimeTicks::Now() + base::Milliseconds(ttl_ms);
++  for (const auto& v : *paths) {
++    if (v.is_string() && !v.GetString().empty()) {
++      armed.paths.push_back(base::FilePath::FromUTF8Unsafe(v.GetString()));
++    }
++  }
++  if (armed.paths.empty()) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams, "No valid paths");
++    return;
++  }
++  std::string arm_id = armed.arm_id;
++  armed_choosers_[*tab_id] = std::move(armed);
++
++  base::DictValue res;
++  res.Set("armId", arm_id);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleFileDisarmChooser(base::DictValue params,
++                                                  ReplyCallback reply) {
++  auto tab_id = params.FindInt("tabId");
++  if (!tab_id) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams, "Missing tabId");
++    return;
++  }
++  const std::string* arm_id = params.FindString("armId");
++  auto it = armed_choosers_.find(*tab_id);
++  if (it != armed_choosers_.end()) {
++    if (!arm_id || arm_id->empty() || it->second.arm_id == *arm_id) {
++      armed_choosers_.erase(it);
++    }
++  }
++  base::DictValue res;
++  res.Set("ok", true);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++void ZgControlDispatcher::HandleCookieGetAll(base::DictValue params,
++                                             ReplyCallback reply) {
++  Profile* p = FindAnyProfile();
++  if (!p || !p->GetDefaultStoragePartition()) {
++    std::move(reply).Run(std::nullopt, kErrTabNotFound, "No profile");
++    return;
++  }
++  std::string domain_filter;
++  if (const std::string* d = params.FindString("domain")) {
++    domain_filter = base::ToLowerASCII(*d);
++  }
++  auto* cm =
++      p->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess();
++  cm->GetAllCookies(base::BindOnce(
++      [](std::string filter, ReplyCallback cb,
++         const std::vector<net::CanonicalCookie>& cookies) {
++        base::ListValue out;
++        for (const auto& c : cookies) {
++          if (!filter.empty() &&
++              base::ToLowerASCII(c.Domain()).find(filter) ==
++                  std::string::npos) {
++            continue;
++          }
++          base::DictValue item;
++          item.Set("name", c.Name());
++          item.Set("value", c.Value());
++          item.Set("domain", c.Domain());
++          item.Set("path", c.Path());
++          item.Set("secure", c.SecureAttribute());
++          item.Set("httpOnly", c.IsHttpOnly());
++          item.Set("expires", c.ExpiryDate().InSecondsFSinceUnixEpoch());
++          out.Append(std::move(item));
++        }
++        base::DictValue res;
++        res.Set("cookies", std::move(out));
++        std::move(cb).Run(std::move(res), 0, "");
++      },
++      std::move(domain_filter), std::move(reply)));
++}
++
++void ZgControlDispatcher::HandleCookieSet(base::DictValue params,
++                                          ReplyCallback reply) {
++  Profile* p = FindAnyProfile();
++  const base::ListValue* list = params.FindList("cookies");
++  if (!p || !p->GetDefaultStoragePartition() || !list) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams,
++                         "Missing profile or cookies");
++    return;
++  }
++  auto* cm =
++      p->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess();
++  int set_count = 0;
++  for (const auto& item : *list) {
++    if (!item.is_dict()) {
++      continue;
++    }
++    const auto& d = item.GetDict();
++    const std::string* name = d.FindString("name");
++    const std::string* value = d.FindString("value");
++    const std::string* domain = d.FindString("domain");
++    if (!name || !value || !domain || domain->empty()) {
++      continue;
++    }
++    std::string path = "/";
++    if (const std::string* pa = d.FindString("path")) {
++      path = *pa;
++    }
++    bool secure = d.FindBool("secure").value_or(true);
++    bool http_only = d.FindBool("httpOnly").value_or(false);
++    std::string host = (*domain)[0] == '.' ? domain->substr(1) : *domain;
++    GURL source_url((secure ? "https://" : "http://") + host + path);
++    base::Time now = base::Time::Now();
++    base::Time expiry;
++    if (auto exp = d.FindDouble("expires"); exp && *exp > 0) {
++      expiry = base::Time::FromSecondsSinceUnixEpoch(*exp);
++    }
++    net::CookieInclusionStatus status;
++    auto cc = net::CanonicalCookie::CreateSanitizedCookie(
++        source_url, *name, *value, *domain, path, now, expiry, now, secure,
++        http_only, net::CookieSameSite::LAX_MODE,
++        net::COOKIE_PRIORITY_DEFAULT, std::nullopt, &status);
++    if (!cc) {
++      continue;
++    }
++    net::CookieOptions opts = net::CookieOptions::MakeAllInclusive();
++    cm->SetCanonicalCookie(*cc, source_url, opts, base::DoNothing());
++    ++set_count;
++  }
++  base::DictValue res;
++  res.Set("ok", true);
++  res.Set("count", set_count);
++  std::move(reply).Run(std::move(res), 0, "");
++}
++
++}  // namespace zg_control
