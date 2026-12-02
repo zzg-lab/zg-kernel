@@ -86,6 +86,57 @@ else
 fi
 
 echo "=== [4/6] 生成 GN 配置（arm64 / symbol_level=0 / use_thin_lto=false） ===" | tee -a "$_log_file"
+# Xcode 27+ 的 .tbd 文件新增了 arm64e.x1-* 架构标识，LLVM 22.1 的 ld64.lld 不认识；
+# 若检测到，则用 APFS 写时复制克隆一份 SDK 到 build/MacOSX.sdk 并剥离 arm64e.x* 条目（不改动系统 Xcode）。
+_raw_sdk="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$(xcrun --show-sdk-path)")"
+_patched_sdk="$_root_dir/build/MacOSX.sdk"
+_extra_gn_sdk=""
+if grep -q "arm64e\.x" "$_raw_sdk/usr/lib/libSystem.tbd" 2>/dev/null; then
+  if [[ ! -f "$_patched_sdk/.zg_tbd_patched" ]]; then
+    echo "检测到新版 Xcode SDK 含 arm64e.x* 架构标识，正在生成兼容 LLVM 22 的本地 SDK 副本..." | tee -a "$_log_file"
+    rm -rf "$_patched_sdk"
+    cp -cR "$_raw_sdk" "$_patched_sdk"
+    python3 - "$_patched_sdk" <<'PYEOF'
+import os, re, sys
+
+root = sys.argv[1]
+pat_list = re.compile(r'(targets:\s*\[)([^\]]*)(\])', re.S)
+pat_arch = re.compile(r'^arm64e?\.x\d+-')
+patched_files = 0
+
+for dirpath, _, filenames in os.walk(root):
+    for fn in filenames:
+        if not fn.endswith('.tbd'):
+            continue
+        p = os.path.join(dirpath, fn)
+        if os.path.islink(p):
+            continue
+        with open(p, 'r', encoding='utf-8', errors='replace') as f:
+            txt = f.read()
+        if 'arm64e.x' not in txt and 'arm64.x' not in txt:
+            continue
+        def repl(m):
+            items = [x.strip() for x in m.group(2).split(',') if x.strip()]
+            kept = [x for x in items if not pat_arch.match(x)]
+            if not kept:
+                return m.group(0)
+            return m.group(1) + ' ' + ', '.join(kept) + ' ' + m.group(3)
+        new_txt = pat_list.sub(repl, txt)
+        if new_txt != txt:
+            os.chmod(p, os.stat(p).st_mode | 0o200)
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write(new_txt)
+            patched_files += 1
+
+print(f"Patched {patched_files} .tbd files in {root}")
+PYEOF
+    touch "$_patched_sdk/.zg_tbd_patched"
+  fi
+  export SDKROOT="$_patched_sdk"
+  _extra_gn_sdk="mac_sdk_path = \"$_patched_sdk\""
+  echo "使用兼容 SDK: $_patched_sdk" | tee -a "$_log_file"
+fi
+
 cd "$_src_dir"
 if [[ ! -f "out/Default/build.ninja" ]]; then
   mkdir -p out/Default
@@ -94,13 +145,25 @@ if [[ ! -f "out/Default/build.ninja" ]]; then
     sed 's/^symbol_level=1$/symbol_level=0/' "$_root_dir/flags.macos.gn"
     echo 'target_cpu = "arm64"'
     echo 'use_thin_lto = false'
+    if [[ -n "$_extra_gn_sdk" ]]; then
+      echo "$_extra_gn_sdk"
+    fi
   } > out/Default/args.gn
 
   echo "--- args.gn ---" | tee -a "$_log_file"
   cat out/Default/args.gn | tee -a "$_log_file"
 
-  ./tools/gn/bootstrap/bootstrap.py -o out/Default/gn --skip-generate-buildfiles 2>&1 | tee -a "$_log_file"
-  ./tools/rust/build_bindgen.py --skip-test 2>&1 | tee -a "$_log_file"
+  if [[ ! -x "out/Default/gn" ]]; then
+    ./tools/gn/bootstrap/bootstrap.py -o out/Default/gn --skip-generate-buildfiles 2>&1 | tee -a "$_log_file"
+  fi
+  _bindgen_args=(--skip-test)
+  if [[ -d "third_party/rust-toolchain-intermediate/bindgen-src/.git" ]]; then
+    _bg_head="$(git -C third_party/rust-toolchain-intermediate/bindgen-src rev-parse HEAD 2>/dev/null || true)"
+    if [[ "$_bg_head" == "d874de8d646d9b8a3e7ba2db2bcd52f2fba8f1f5" ]]; then
+      _bindgen_args+=(--skip-checkout)
+    fi
+  fi
+  ./tools/rust/build_bindgen.py "${_bindgen_args[@]}" 2>&1 | tee -a "$_log_file"
   ./out/Default/gn gen out/Default --fail-on-unused-args 2>&1 | tee -a "$_log_file"
 else
   echo "检测到 out/Default/build.ninja，跳过 GN 生成。" | tee -a "$_log_file"
