@@ -224,7 +224,17 @@ diff --git a/content/browser/renderer_host/render_widget_host_impl.h b/content/b
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -1365,6 +1365,9 @@
+@@ -1345,6 +1345,9 @@
+ }
+ 
+ void RenderWidgetHostImpl::LostFocus() {
++  if (zg_focus_locked_) {
++    return;
++  }
+   Blur();
+   if (owner_delegate_) {
+     owner_delegate_->RenderWidgetLostFocus();
+@@ -1365,6 +1368,9 @@
  }
  
  void RenderWidgetHostImpl::Blur() {
@@ -234,7 +244,7 @@ diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/
    // TODO(crbug.com/40505391): This sends it to the main frame RenderWidgetHost
    // should it be going to the local root instead?
    RenderWidgetHostImpl* focused_widget =
-@@ -1374,6 +1377,14 @@
+@@ -1374,6 +1380,14 @@
      focused_widget = this;
    }
    focused_widget->SetPageFocus(false);
@@ -249,7 +259,17 @@ diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/
  }
  
  void RenderWidgetHostImpl::FlushForTesting() {
-@@ -1443,6 +1454,9 @@
+@@ -1381,6 +1395,9 @@
+ }
+ 
+ void RenderWidgetHostImpl::SetPageFocus(bool focused) {
++  if (!focused && zg_focus_locked_) {
++    return;
++  }
+   OPTIONAL_TRACE_EVENT1("content", "RenderWidgetHostImpl::SetPageFocus",
+                         "is_focused", focused);
+   is_focused_ = focused;
+@@ -1443,6 +1460,9 @@
  }
  
  void RenderWidgetHostImpl::SetActive(bool active) {
@@ -447,7 +467,7 @@ diff --git a/chrome/browser/zg_control/zg_control_server.cc b/chrome/browser/zg_
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/zg_control/zg_control_server.cc
-@@ -0,0 +1,470 @@
+@@ -0,0 +1,486 @@
 +// Copyright 2026 zg-kernel Authors.
 +// Private Browser Process Unix Domain Socket JSON-RPC 2.0 control server.
 +
@@ -596,6 +616,10 @@ new file mode 100644
 +  SetNonBlocking(wake_pipe_[1]);
 +
 +  // Isolate clipboard completely in-process (never touches OS NSPasteboard).
++  // Destroy any pre-existing platform clipboard first so SetClipboardForCurrentThread
++  // cannot silently fail via map::insert() when an earlier startup path touched
++  // ui::Clipboard::GetForCurrentThread().
++  ui::Clipboard::DestroyClipboardForCurrentThread();
 +  ui::Clipboard::SetClipboardForCurrentThread(
 +      ui::ClipboardNonBacked::CreateForZgControl());
 +
@@ -614,6 +638,7 @@ new file mode 100644
 +  if (!running_.exchange(false)) {
 +    return;
 +  }
++  ZgControlDispatcher::GetInstance()->ResetOnShutdown();
 +  WakeIoThread();
 +  if (io_thread_) {
 +    io_thread_->Stop();
@@ -755,6 +780,11 @@ new file mode 100644
 +          break;
 +        }
 +        SetNonBlocking(client_fd);
++#ifdef SO_NOSIGPIPE
++        int no_sigpipe = 1;
++        setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe,
++                   sizeof(no_sigpipe));
++#endif
 +        Connection c;
 +        c.fd = client_fd;
 +        conns[next_conn_id++] = std::move(c);
@@ -772,10 +802,11 @@ new file mode 100644
 +      Connection& c = it->second;
 +      bool dead = false;
 +
-+      if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
-+        if (!(fds[i].revents & POLLIN)) {
-+          dead = true;
-+        }
++      if (fds[i].revents & (POLLERR | POLLNVAL)) {
++        dead = true;
++      } else if ((fds[i].revents & POLLHUP) && !(fds[i].revents & POLLIN) &&
++                 c.write_buf.empty()) {
++        dead = true;
 +      }
 +
 +      if (!dead && (fds[i].revents & POLLIN)) {
@@ -883,7 +914,12 @@ new file mode 100644
 +
 +      if (!dead && !c.write_buf.empty() &&
 +          ((fds[i].revents & POLLOUT) || c.close_after_write)) {
-+        ssize_t n = write(c.fd, c.write_buf.data(), c.write_buf.size());
++        int send_flags = 0;
++#ifdef MSG_NOSIGNAL
++        send_flags = MSG_NOSIGNAL;
++#endif
++        ssize_t n =
++            send(c.fd, c.write_buf.data(), c.write_buf.size(), send_flags);
 +        if (n > 0) {
 +          c.write_buf.erase(0, static_cast<size_t>(n));
 +        } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -922,7 +958,7 @@ diff --git a/chrome/browser/zg_control/zg_control_dispatcher.h b/chrome/browser/
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/zg_control/zg_control_dispatcher.h
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,103 @@
 +// Copyright 2026 zg-kernel Authors.
 +// Dispatcher for Browser Process private control channel (M1).
 +
@@ -974,6 +1010,8 @@ new file mode 100644
 +      content::WebContents* web_contents,
 +      scoped_refptr<content::FileSelectListener> listener,
 +      const blink::mojom::FileChooserParams& params);
++
++  void ResetOnShutdown();
 +
 + private:
 +  friend class base::NoDestructor<ZgControlDispatcher>;
@@ -1028,7 +1066,7 @@ diff --git a/chrome/browser/zg_control/zg_control_dispatcher.cc b/chrome/browser
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/zg_control/zg_control_dispatcher.cc
-@@ -0,0 +1,1527 @@
+@@ -0,0 +1,1712 @@
 +// Copyright 2026 zg-kernel Authors.
 +// Dispatcher for Browser Process private control channel (M1).
 +
@@ -1081,6 +1119,7 @@ new file mode 100644
 +#include "content/public/browser/web_contents_observer.h"
 +#include "net/base/net_errors.h"
 +#include "net/cookies/canonical_cookie.h"
++#include "net/cookies/cookie_access_result.h"
 +#include "net/cookies/cookie_options.h"
 +#include "net/http/http_response_headers.h"
 +#include "services/network/public/mojom/cookie_manager.mojom.h"
@@ -1202,7 +1241,7 @@ new file mode 100644
 +}
 +
 +// Self-owning observer that completes a page.navigate request upon
-+// DOMContentLoaded / DidFinishLoad / DidFailLoad / timeout.
++// commit / DOMContentLoaded / DidFinishLoad / error / timeout.
 +class ZgNavigateWaiter : public content::WebContentsObserver {
 + public:
 +  ZgNavigateWaiter(content::WebContents* wc,
@@ -1217,32 +1256,53 @@ new file mode 100644
 +                                base::Unretained(this)));
 +  }
 +
-+  void DidFinishNavigation(
-+      content::NavigationHandle* handle) override {
++  void DidStartNavigation(content::NavigationHandle* handle) override {
 +    if (!handle->IsInPrimaryMainFrame()) {
++      return;
++    }
++    if (!target_nav_id_.has_value()) {
++      target_nav_id_ = handle->GetNavigationId();
++    }
++  }
++
++  void DidFinishNavigation(content::NavigationHandle* handle) override {
++    if (!handle->IsInPrimaryMainFrame()) {
++      return;
++    }
++    if (target_nav_id_.has_value() &&
++        handle->GetNavigationId() != *target_nav_id_) {
++      // Ignore stale navigation from before our LoadURLWithParams call.
 +      return;
 +    }
 +    if (const net::HttpResponseHeaders* hdrs = handle->GetResponseHeaders()) {
 +      http_status_ = hdrs->response_code();
 +    }
-+    if (handle->GetNetErrorCode() != net::OK && !handle->HasCommitted()) {
-+      Finish(false, kErrTimeout, "Navigation failed");
++    if (handle->IsErrorPage() ||
++        (handle->GetNetErrorCode() != net::OK && !handle->HasCommitted())) {
++      Finish(false, kErrTimeout,
++             "Navigation failed: " +
++                 net::ErrorToShortString(handle->GetNetErrorCode()));
 +      return;
 +    }
++    if (!handle->HasCommitted()) {
++      return;
++    }
++    committed_ = true;
 +    if (wait_until_ == "commit") {
 +      Finish(true, 0, "");
 +    }
 +  }
 +
 +  void DOMContentLoaded(content::RenderFrameHost* rfh) override {
-+    if (rfh->IsInPrimaryMainFrame() && wait_until_ == "domcontentloaded") {
++    if (committed_ && rfh->IsInPrimaryMainFrame() &&
++        wait_until_ == "domcontentloaded") {
 +      Finish(true, 0, "");
 +    }
 +  }
 +
 +  void DidFinishLoad(content::RenderFrameHost* rfh,
 +                     const GURL& validated_url) override {
-+    if (rfh->IsInPrimaryMainFrame() &&
++    if (committed_ && rfh->IsInPrimaryMainFrame() &&
 +        (wait_until_ == "load" || wait_until_.empty())) {
 +      Finish(true, 0, "");
 +    }
@@ -1274,13 +1334,17 @@ new file mode 100644
 +  }
 +
 +  std::string wait_until_;
++  std::optional<int64_t> target_nav_id_;
++  bool committed_ = false;
 +  int http_status_ = 0;
 +  base::OneShotTimer timer_;
 +  ZgControlDispatcher::ReplyCallback reply_;
 +};
 +
 +// Shared JS snippet executed inside ISOLATED_WORLD_ID_CHROME_INTERNAL to query
-+// DOM elements (optionally penetrating open Shadow DOM) and test occlusion.
++// DOM elements (optionally penetrating open Shadow DOM), compute local-root
++// coordinates (accumulating same-process iframe offsets), and test occlusion
++// across both light DOM and nested Shadow DOM boundaries.
 +std::u16string BuildDomQueryScript(const std::string& selector,
 +                                   const std::string& text_filter,
 +                                   bool pierce_shadow,
@@ -1291,6 +1355,34 @@ new file mode 100644
 +      "const txt = " + JsonEscape(text_filter) + ";"
 +      "const shadow = " + (pierce_shadow ? "true" : "false") + ";"
 +      "const lim = " + base::NumberToString(limit) + ";"
++      "let ox = 0, oy = 0, win = window;"
++      "while (win && win !== win.parent) {"
++      "  let fe = null;"
++      "  try { fe = win.frameElement; } catch (e) { break; }"
++      "  if (!fe) break;"
++      "  const fr = fe.getBoundingClientRect();"
++      "  ox += fr.left; oy += fr.top;"
++      "  win = win.parent;"
++      "}"
++      "const isComposedContains = (anc, node) => {"
++      "  let cur = node;"
++      "  while (cur) {"
++      "    if (cur === anc) return true;"
++      "    cur = cur.parentNode || cur.host || null;"
++      "  }"
++      "  return false;"
++      "};"
++      "const deepElementFromPoint = (root, x, y) => {"
++      "  if (!root || !root.elementFromPoint) return null;"
++      "  let hit = root.elementFromPoint(x, y);"
++      "  let guard = 0;"
++      "  while (hit && hit.shadowRoot && guard++ < 16) {"
++      "    const inner = hit.shadowRoot.elementFromPoint(x, y);"
++      "    if (!inner || inner === hit) break;"
++      "    hit = inner;"
++      "  }"
++      "  return hit;"
++      "};"
 +      "const roots = [document];"
 +      "if (shadow) {"
 +      "  const q = [document];"
@@ -1326,16 +1418,15 @@ new file mode 100644
 +      "    if (inViewport) {"
 +      "      const cx = Math.min(Math.max(rect.left + rect.width / 2, 0), vw - 1);"
 +      "      const cy = Math.min(Math.max(rect.top + rect.height / 2, 0), vh - 1);"
-+      "      const hits = document.elementsFromPoint(cx, cy);"
-+      "      if (hits && hits.length > 0) {"
-+      "        const top = hits[0];"
-+      "        if (top !== el && !el.contains(top) && !top.contains(el)) occluded = true;"
++      "      const top = deepElementFromPoint(document, cx, cy);"
++      "      if (top && !isComposedContains(el, top) && !isComposedContains(top, el)) {"
++      "        occluded = true;"
 +      "      }"
 +      "    }"
 +      "    matched.push({"
 +      "      text: (el.innerText || el.textContent || '').trim().slice(0, 200),"
 +      "      visible, inViewport, occluded,"
-+      "      x: rect.left, y: rect.top, w: rect.width, h: rect.height"
++      "      x: rect.left + ox, y: rect.top + oy, w: rect.width, h: rect.height"
 +      "    });"
 +      "    if (matched.length >= lim) break;"
 +      "  }"
@@ -1457,6 +1548,19 @@ new file mode 100644
 +  wc->ZgRouteMouseWheelEvent(ev);
 +
 +  if (idx + 1 >= steps.size()) {
++    // Emit a zero-delta kPhaseEnded wheel event so MouseWheelPhaseHandler
++    // cleanly releases the scroll target latch instead of holding it for 500ms.
++    blink::WebMouseWheelEvent end_ev(blink::WebInputEvent::Type::kMouseWheel,
++                                     blink::WebInputEvent::kNoModifiers,
++                                     base::TimeTicks::Now());
++    end_ev.SetPositionInWidget(x, y);
++    end_ev.SetPositionInScreen(x, y);
++    end_ev.delta_x = 0.0f;
++    end_ev.delta_y = 0.0f;
++    end_ev.delta_units = ui::ScrollGranularity::kScrollByPrecisePixel;
++    end_ev.phase = blink::WebMouseWheelEvent::kPhaseEnded;
++    wc->ZgRouteMouseWheelEvent(end_ev);
++
 +    base::DictValue res;
 +    res.Set("ok", true);
 +    std::move(reply).Run(std::move(res), 0, "");
@@ -1513,6 +1617,9 @@ new file mode 100644
 +    files.push_back(blink::mojom::FileChooserFileInfo::NewNativeFile(
 +        blink::mojom::NativeFileInfo::New(path, std::u16string(),
 +                                          std::vector<std::u16string>())));
++    if (params.mode == blink::mojom::FileChooserParams::Mode::kOpen) {
++      break;
++    }
 +  }
 +  int count = static_cast<int>(files.size());
 +  listener->FileSelected(std::move(files), base::FilePath(), params.mode);
@@ -1524,6 +1631,11 @@ new file mode 100644
 +  ZgControlServer::GetInstance()->BroadcastNotification(
 +      "file.onChooserConsumed", std::move(notif));
 +  return true;
++}
++
++void ZgControlDispatcher::ResetOnShutdown() {
++  focus_capturers_.clear();
++  armed_choosers_.clear();
 +}
 +
 +void ZgControlDispatcher::Dispatch(const std::string& method,
@@ -1738,6 +1850,11 @@ new file mode 100644
 +    std::move(reply).Run(std::nullopt, kErrTabNotFound, "Tab not found");
 +    return;
 +  }
++  GURL target_url(*url_str);
++  if (!target_url.is_valid()) {
++    std::move(reply).Run(std::nullopt, kErrInvalidParams, "Invalid URL");
++    return;
++  }
 +  std::string wait_until = "load";
 +  if (const std::string* wu = params.FindString("waitUntil")) {
 +    wait_until = base::ToLowerASCII(*wu);
@@ -1746,7 +1863,7 @@ new file mode 100644
 +  // Self-owning waiter cleans itself up on completion or timeout.
 +  new ZgNavigateWaiter(t.contents, wait_until, timeout_ms, std::move(reply));
 +
-+  content::NavigationController::LoadURLParams load_params(GURL(*url_str));
++  content::NavigationController::LoadURLParams load_params(target_url);
 +  load_params.transition_type = ui::PAGE_TRANSITION_TYPED;
 +  t.contents->GetController().LoadURLWithParams(load_params);
 +}
@@ -1776,7 +1893,14 @@ new file mode 100644
 +  base_res.Set("visibility", vis == content::Visibility::VISIBLE ? "visible"
 +                                                                 : "hidden");
 +
-+  t.contents->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
++  content::RenderFrameHost* main_rfh = t.contents->GetPrimaryMainFrame();
++  if (!main_rfh || !main_rfh->IsRenderFrameLive()) {
++    base_res.Set("hasFocus", false);
++    std::move(reply).Run(std::move(base_res), 0, "");
++    return;
++  }
++
++  main_rfh->ExecuteJavaScriptInIsolatedWorld(
 +      u"({x: window.scrollX || 0, y: window.scrollY || 0, hasFocus: "
 +      u"document.hasFocus(), visibility: document.visibilityState})",
 +      base::BindOnce(
@@ -1944,11 +2068,11 @@ new file mode 100644
 +  if (all_frames) {
 +    t.contents->GetPrimaryMainFrame()->ForEachRenderFrameHost(
 +        [&](content::RenderFrameHost* rfh) {
-+          if (rfh->IsRenderFrameLive()) {
++          if (rfh->IsRenderFrameLive() && rfh->IsActive()) {
 +            frame_ids.push_back(rfh->GetGlobalId());
 +          }
 +        });
-+  } else {
++  } else if (t.contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
 +    frame_ids.push_back(t.contents->GetPrimaryMainFrame()->GetGlobalId());
 +  }
 +
@@ -1957,9 +2081,21 @@ new file mode 100644
 +    int limit = 50;
 +    base::ListValue items;
 +    ReplyCallback cb;
++
++    void FinishIfReady() {
++      if (cb) {
++        base::DictValue res;
++        res.Set("items", std::move(items));
++        std::move(cb).Run(std::move(res), 0, "");
++      }
++    }
++
 +   private:
 +    friend class base::RefCounted<Aggregator>;
-+    ~Aggregator() = default;
++    ~Aggregator() {
++      // Guarantees reply even if a frame is destroyed and its callback dropped.
++      FinishIfReady();
++    }
 +  };
 +
 +  auto agg = base::MakeRefCounted<Aggregator>();
@@ -2065,9 +2201,10 @@ new file mode 100644
 +    frame_id = *fid;
 +  }
 +  content::RenderFrameHost* rfh = FindFrameById(t.contents, frame_id);
-+  if (!rfh) {
++  if (!rfh || !rfh->IsRenderFrameLive()) {
 +    base::DictValue res;
 +    res.Set("found", false);
++    res.Set("value", "");
 +    std::move(reply).Run(std::move(res), 0, "");
 +    return;
 +  }
@@ -2168,6 +2305,11 @@ new file mode 100644
 +  float x = static_cast<float>(*x_opt);
 +  float y = static_cast<float>(*y_opt);
 +  int click_count = params.FindInt("clickCount").value_or(1);
++  if (click_count < 1) {
++    click_count = 1;
++  } else if (click_count > 3) {
++    click_count = 3;
++  }
 +  int press_ms = params.FindInt("pressMs").value_or(55);
 +  std::string btn_str = "left";
 +  if (const std::string* b = params.FindString("button")) {
@@ -2190,34 +2332,69 @@ new file mode 100644
 +                               0, base_mods, base::TimeTicks::Now());
 +  t.contents->ZgRouteMouseEvent(move_ev);
 +
-+  blink::WebMouseEvent down_ev(blink::WebInputEvent::Type::kMouseDown,
-+                               gfx::PointF(x, y), gfx::PointF(x, y), btn,
-+                               click_count, base_mods | down_mod,
-+                               base::TimeTicks::Now());
-+  t.contents->ZgRouteMouseEvent(down_ev);
++  struct ClickRunner {
++    static void DoDown(base::WeakPtr<content::WebContents> wc,
++                       float px,
++                       float py,
++                       blink::WebPointerProperties::Button button,
++                       int down_flag,
++                       int base_m,
++                       int current_cc,
++                       int total_cc,
++                       int hold_ms,
++                       ReplyCallback cb) {
++      if (!wc) {
++        std::move(cb).Run(std::nullopt, kErrTabNotFound, "Tab closed");
++        return;
++      }
++      blink::WebMouseEvent down_ev(blink::WebInputEvent::Type::kMouseDown,
++                                   gfx::PointF(px, py), gfx::PointF(px, py),
++                                   button, current_cc, base_m | down_flag,
++                                   base::TimeTicks::Now());
++      wc->ZgRouteMouseEvent(down_ev);
++      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE,
++          base::BindOnce(&ClickRunner::DoUp, wc, px, py, button, down_flag,
++                         base_m, current_cc, total_cc, hold_ms, std::move(cb)),
++          base::Milliseconds(hold_ms > 0 ? hold_ms : 1));
++    }
 +
-+  base::WeakPtr<content::WebContents> weak_wc = t.contents->GetWeakPtr();
-+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-+      FROM_HERE,
-+      base::BindOnce(
-+          [](base::WeakPtr<content::WebContents> wc, float px, float py,
-+             blink::WebPointerProperties::Button button, int cc, int mods,
-+             ReplyCallback cb) {
-+            if (!wc) {
-+              std::move(cb).Run(std::nullopt, kErrTabNotFound, "Tab closed");
-+              return;
-+            }
-+            blink::WebMouseEvent up_ev(blink::WebInputEvent::Type::kMouseUp,
-+                                       gfx::PointF(px, py), gfx::PointF(px, py),
-+                                       button, cc, mods,
-+                                       base::TimeTicks::Now());
-+            wc->ZgRouteMouseEvent(up_ev);
-+            base::DictValue res;
-+            res.Set("ok", true);
-+            std::move(cb).Run(std::move(res), 0, "");
-+          },
-+          weak_wc, x, y, btn, click_count, base_mods, std::move(reply)),
-+      base::Milliseconds(press_ms > 0 ? press_ms : 1));
++    static void DoUp(base::WeakPtr<content::WebContents> wc,
++                     float px,
++                     float py,
++                     blink::WebPointerProperties::Button button,
++                     int down_flag,
++                     int base_m,
++                     int current_cc,
++                     int total_cc,
++                     int hold_ms,
++                     ReplyCallback cb) {
++      if (!wc) {
++        std::move(cb).Run(std::nullopt, kErrTabNotFound, "Tab closed");
++        return;
++      }
++      blink::WebMouseEvent up_ev(blink::WebInputEvent::Type::kMouseUp,
++                                 gfx::PointF(px, py), gfx::PointF(px, py),
++                                 button, current_cc, base_m,
++                                 base::TimeTicks::Now());
++      wc->ZgRouteMouseEvent(up_ev);
++      if (current_cc < total_cc) {
++        base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++            FROM_HERE,
++            base::BindOnce(&ClickRunner::DoDown, wc, px, py, button, down_flag,
++                           base_m, current_cc + 1, total_cc, hold_ms,
++                           std::move(cb)),
++            base::Milliseconds(35));
++        return;
++      }
++      base::DictValue res;
++      res.Set("ok", true);
++      std::move(cb).Run(std::move(res), 0, "");
++    }
++  };
++
++  ClickRunner::DoDown(t.contents->GetWeakPtr(), x, y, btn, down_mod, base_mods,
++                      1, click_count, press_ms, std::move(reply));
 +}
 +
 +void ZgControlDispatcher::HandleInputMouseWheel(base::DictValue params,
@@ -2512,7 +2689,29 @@ new file mode 100644
 +  }
 +  auto* cm =
 +      p->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess();
-+  int set_count = 0;
++
++  struct CookieSetAgg : public base::RefCounted<CookieSetAgg> {
++    size_t remaining = 0;
++    int succeeded = 0;
++    int total = 0;
++    ReplyCallback cb;
++
++    void FinishIfReady() {
++      if (cb) {
++        base::DictValue res;
++        res.Set("ok", true);
++        res.Set("count", succeeded);
++        res.Set("total", total);
++        std::move(cb).Run(std::move(res), 0, "");
++      }
++    }
++
++   private:
++    friend class base::RefCounted<CookieSetAgg>;
++    ~CookieSetAgg() { FinishIfReady(); }
++  };
++
++  std::vector<std::pair<net::CanonicalCookie, GURL>> valid_cookies;
 +  for (const auto& item : *list) {
 +    if (!item.is_dict()) {
 +      continue;
@@ -2545,14 +2744,38 @@ new file mode 100644
 +    if (!cc) {
 +      continue;
 +    }
-+    net::CookieOptions opts = net::CookieOptions::MakeAllInclusive();
-+    cm->SetCanonicalCookie(*cc, source_url, opts, base::DoNothing());
-+    ++set_count;
++    valid_cookies.emplace_back(*cc, source_url);
 +  }
-+  base::DictValue res;
-+  res.Set("ok", true);
-+  res.Set("count", set_count);
-+  std::move(reply).Run(std::move(res), 0, "");
++
++  if (valid_cookies.empty()) {
++    base::DictValue res;
++    res.Set("ok", true);
++    res.Set("count", 0);
++    res.Set("total", 0);
++    std::move(reply).Run(std::move(res), 0, "");
++    return;
++  }
++
++  auto agg = base::MakeRefCounted<CookieSetAgg>();
++  agg->remaining = valid_cookies.size();
++  agg->total = static_cast<int>(valid_cookies.size());
++  agg->cb = std::move(reply);
++
++  net::CookieOptions opts = net::CookieOptions::MakeAllInclusive();
++  for (const auto& [cookie, source_url] : valid_cookies) {
++    cm->SetCanonicalCookie(
++        cookie, source_url, opts,
++        base::BindOnce(
++            [](scoped_refptr<CookieSetAgg> a, net::CookieAccessResult result) {
++              if (result.status.IsInclude()) {
++                ++a->succeeded;
++              }
++              if (--a->remaining == 0) {
++                a->FinishIfReady();
++              }
++            },
++            agg));
++  }
 +}
 +
 +}  // namespace zg_control
